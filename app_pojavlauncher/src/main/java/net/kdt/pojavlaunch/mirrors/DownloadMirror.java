@@ -37,33 +37,31 @@ public class DownloadMirror {
      */
     public static void downloadFileMirrored(int downloadClass, String urlInput, File outputFile,
                                             @Nullable byte[] buffer, Tools.DownloaderFeedback monitor) throws IOException {
-        try {
-            DownloadUtils.downloadFileMonitored(getMirrorMapping(downloadClass, urlInput),
-                    outputFile, buffer, monitor);
-            return;
-        }catch (FileNotFoundException e) {
-            Log.w("DownloadMirror", "Cannot find the file on the mirror", e);
-            Log.i("DownloadMirror", "Falling back to default source");
+        String mapped = getMirrorMapping(downloadClass, urlInput);
+        if (!mapped.equals(urlInput)) {
+            try {
+                DownloadUtils.downloadFileMonitored(mapped, outputFile, buffer, monitor);
+                return;
+            } catch (IOException e) {
+                Log.w("DownloadMirror", "Mirror download failed, falling back to official source: " + e.getMessage());
+                File part = DownloadUtils.partFileFor(outputFile);
+                if (part.exists()) part.delete();
+            }
         }
         DownloadUtils.downloadFileMonitored(urlInput, outputFile, buffer, monitor);
     }
 
-    /**
-     * Download a file with the current mirror. If the file is missing on the mirror,
-     * fall back to the official source.
-     * @param downloadClass Class of the download. Can either be DOWNLOAD_CLASS_LIBRARIES,
-     *                      DOWNLOAD_CLASS_METADATA or DOWNLOAD_CLASS_ASSETS
-     * @param urlInput The original (Mojang) URL for the download
-     * @param outputFile The output file for the download
-     */
     public static void downloadFileMirrored(int downloadClass, String urlInput, File outputFile) throws IOException {
-        try {
-            DownloadUtils.downloadFile(getMirrorMapping(downloadClass, urlInput),
-                    outputFile);
-            return;
-        }catch (FileNotFoundException e) {
-            Log.w("DownloadMirror", "Cannot find the file on the mirror", e);
-            Log.i("DownloadMirror", "Falling back to default source");
+        String mapped = getMirrorMapping(downloadClass, urlInput);
+        if (!mapped.equals(urlInput)) {
+            try {
+                DownloadUtils.downloadFile(mapped, outputFile);
+                return;
+            } catch (IOException e) {
+                Log.w("DownloadMirror", "Mirror download failed, falling back to official source: " + e.getMessage());
+                File part = DownloadUtils.partFileFor(outputFile);
+                if (part.exists()) part.delete();
+            }
         }
         DownloadUtils.downloadFile(urlInput, outputFile);
     }
@@ -100,16 +98,17 @@ public class DownloadMirror {
      * @return the contents of the downloaded file as a String.
      */
     public static String downloadStringMirrored(int downloadClass, String urlInput) throws IOException{
-        String resultString = null;
-        try {
-            resultString = DownloadUtils.downloadString(getMirrorMapping(downloadClass,urlInput));
-        }catch (FileNotFoundException e) {
-            Log.w("DownloadMirror", "Failed to download string from mirror", e);
-        }
-        if(Tools.isValidString(resultString)) {
-            return resultString;
-        }else {
-            Log.w("DownloadMirror", "Downloaded string is invalid, falling back to default");
+        String mapped = getMirrorMapping(downloadClass, urlInput);
+        if (!mapped.equals(urlInput)) {
+            try {
+                String resultString = DownloadUtils.downloadString(mapped);
+                if (Tools.isValidString(resultString)) {
+                    return resultString;
+                }
+                Log.w("DownloadMirror", "Mirror returned empty string, falling back to default");
+            } catch (IOException e) {
+                Log.w("DownloadMirror", "Failed to download string from mirror, falling back: " + e.getMessage());
+            }
         }
         return DownloadUtils.downloadString(urlInput);
     }

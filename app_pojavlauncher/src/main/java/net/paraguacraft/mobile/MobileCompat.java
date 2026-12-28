@@ -47,9 +47,12 @@ public final class MobileCompat {
                 }
                 if (!name.endsWith(".jar")) continue;
                 if (!net.kdt.pojavlaunch.utils.DownloadUtils.isValidZipOrJar(f)) {
-                    Log.w(TAG, "Eliminando mod JAR corrupto/truncado: " + f.getName());
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
+                    Log.w(TAG, "Renombrando mod JAR corrupto/truncado a .corrupt: " + f.getName());
+                    File corruptDest = new File(mods, f.getName() + ".corrupt");
+                    if (corruptDest.exists()) //noinspection ResultOfMethodCallIgnored
+                        corruptDest.delete();
+                    if (!f.renameTo(corruptDest)) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
                     n++;
                     continue;
                 }
@@ -74,9 +77,12 @@ public final class MobileCompat {
                     //noinspection ResultOfMethodCallIgnored
                     a.delete();
                 } else if (aname.endsWith(".zip") && !net.kdt.pojavlaunch.utils.DownloadUtils.isValidZipOrJar(a)) {
-                    Log.w(TAG, "Eliminando archivo ZIP corrupto en " + sub + ": " + a.getName());
-                    //noinspection ResultOfMethodCallIgnored
-                    a.delete();
+                    Log.w(TAG, "Renombrando archivo ZIP corrupto en " + sub + ": " + a.getName());
+                    File corruptDest = new File(dir, a.getName() + ".corrupt");
+                    if (corruptDest.exists()) //noinspection ResultOfMethodCallIgnored
+                        corruptDest.delete();
+                    if (!a.renameTo(corruptDest)) //noinspection ResultOfMethodCallIgnored
+                        a.delete();
                 }
             }
         }
@@ -114,26 +120,40 @@ public final class MobileCompat {
             } catch (Exception ignored) {}
         }
 
-        // 2. ModernFix: activar dynamic_resources evita hornear miles de modelos en RAM durante la pantalla roja de Mojang
-        File mfix = new File(cfg, "modernfix-mixins.properties");
-        try {
-            if (mfix.isFile()) {
-                String raw = Tools.read(mfix.getAbsolutePath());
-                if (raw != null && !raw.contains("\nmixin.perf.dynamic_resources=true")
-                        && !raw.startsWith("mixin.perf.dynamic_resources=true")) {
-                    StringBuilder sb = new StringBuilder(raw);
-                    if (!raw.endsWith("\n")) sb.append('\n');
-                    sb.append("mixin.perf.dynamic_resources=true\n");
-                    sb.append("mixin.perf.faster_item_rendering=true\n");
-                    sb.append("mixin.launch.class_search_cache=true\n");
-                    sb.append("mixin.perf.clear_mixin_classinfo=true\n");
-                    Tools.write(mfix.getAbsolutePath(), sb.toString());
+        // 2. ModernFix: solo si ModernFix está instalado y el usuario no desactivó explícitamente dynamic_resources=false
+        File modsDir = new File(gameDir, "mods");
+        boolean hasModernFix = false;
+        if (modsDir.isDirectory()) {
+            File[] mlist = modsDir.listFiles();
+            if (mlist != null) {
+                for (File mf : mlist) {
+                    if (mf.isFile() && mf.getName().toLowerCase().contains("modernfix") && mf.getName().toLowerCase().endsWith(".jar")) {
+                        hasModernFix = true;
+                        break;
+                    }
                 }
-            } else if (new File(gameDir, "mods").isDirectory()) {
-                Tools.write(mfix.getAbsolutePath(),
-                        "mixin.perf.dynamic_resources=true\nmixin.perf.faster_item_rendering=true\nmixin.launch.class_search_cache=true\nmixin.perf.clear_mixin_classinfo=true\n");
             }
-        } catch (Exception ignored) {}
+        }
+        File mfix = new File(cfg, "modernfix-mixins.properties");
+        if (hasModernFix) {
+            try {
+                if (mfix.isFile()) {
+                    String raw = Tools.read(mfix.getAbsolutePath());
+                    if (raw != null && !raw.contains("mixin.perf.dynamic_resources=")) {
+                        StringBuilder sb = new StringBuilder(raw);
+                        if (!raw.endsWith("\n")) sb.append('\n');
+                        sb.append("mixin.perf.dynamic_resources=true\n");
+                        sb.append("mixin.perf.faster_item_rendering=true\n");
+                        sb.append("mixin.launch.class_search_cache=true\n");
+                        sb.append("mixin.perf.clear_mixin_classinfo=true\n");
+                        Tools.write(mfix.getAbsolutePath(), sb.toString());
+                    }
+                } else {
+                    Tools.write(mfix.getAbsolutePath(),
+                            "mixin.perf.dynamic_resources=true\nmixin.perf.faster_item_rendering=true\nmixin.launch.class_search_cache=true\nmixin.perf.clear_mixin_classinfo=true\n");
+                }
+            } catch (Exception ignored) {}
+        }
 
         // 3. SmoothBoot: en Keo 1.20.1 trae main=11 hilos y prioridad=1 (MIN_PRIORITY), lo que estrangula la CPU en Android
         File sbFile = new File(cfg, "smoothboot.json");
@@ -166,21 +186,18 @@ public final class MobileCompat {
             } catch (Exception ignored) {}
         }
 
-        // 5. Forge 1.14+ fml.toml: desactivar earlyWindowControl para no abrir doble contexto EGL
+        // 5. Forge 1.14+ fml.toml: desactivar earlyWindowControl solo si ya existe fml.toml (evita contaminar Vanilla/Fabric/NeoForge)
         File fml = new File(cfg, "fml.toml");
-        try {
-            if (fml.isFile()) {
+        if (fml.isFile()) {
+            try {
                 String raw = Tools.read(fml.getAbsolutePath());
                 if (raw != null && raw.contains("earlyWindowControl = true")) {
                     String fixed = raw.replace("earlyWindowControl = true", "earlyWindowControl = false")
                             .replace("maxThreads = -1", "maxThreads = 2");
                     Tools.write(fml.getAbsolutePath(), fixed);
                 }
-            } else {
-                Tools.write(fml.getAbsolutePath(),
-                        "earlyWindowControl = false\nmaxThreads = 2\ndisableOptimizedDFU = true\nversionCheck = false\ndefaultConfigPath = \"defaultconfigs\"\n");
-            }
-        } catch (Exception ignored) {}
+            } catch (Exception ignored) {}
+        }
 
         // 6. Si es un modpack importado sin marcador de tuning y trae mipmapLevels:4 de PC, ajustarlo una sola vez
         File tuned = new File(gameDir, OptimizedInstaller.TUNED_MARKER);

@@ -60,10 +60,12 @@ static void gl4esi_get_display_dimensions(int* width, int* height) {
 
 gl_render_window_t* gl_init_context(gl_render_window_t *share) {
     gl_render_window_t* bundle = malloc(sizeof(gl_render_window_t));
+    if (!bundle) return NULL;
     memset(bundle, 0, sizeof(gl_render_window_t));
-    // Should fix old Angelica wanting no ES bit. It'll still get it in opengles_nothing :p
-    int glBit = strncmp(getenv("AMETHYST_RENDERER"), "opengles3_desktopgl", 19) ?  EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT;
-    EGLint egl_attributes[] = { EGL_BLUE_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_RED_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_SURFACE_TYPE, EGL_WINDOW_BIT|EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+    const char* renderer = getenv("AMETHYST_RENDERER");
+    bool isDesktopGl = (renderer != NULL && strncmp(renderer, "opengles3_desktopgl", 19) == 0);
+    int glBit = isDesktopGl ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT;
+    EGLint egl_attributes[] = { EGL_BLUE_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_RED_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_SURFACE_TYPE, EGL_WINDOW_BIT|EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, glBit, EGL_NONE };
     EGLint num_configs = 0;
 
     if (eglChooseConfig_p(g_EglDisplay, egl_attributes, NULL, 0, &num_configs) != EGL_TRUE) {
@@ -83,18 +85,19 @@ gl_render_window_t* gl_init_context(gl_render_window_t *share) {
 
     {
         EGLBoolean bindResult;
-        if (strncmp(getenv("AMETHYST_RENDERER"), "opengles3_desktopgl", 19) == 0) {
+        if (isDesktopGl) {
             printf("EGLBridge: Binding to desktop OpenGL\n");
             bindResult = eglBindAPI_p(EGL_OPENGL_API);
         } else {
             printf("EGLBridge: Binding to OpenGL ES\n");
             bindResult = eglBindAPI_p(EGL_OPENGL_ES_API);
         }
-        if (!bindResult) printf("EGLBridge: bind failed: %p\n", eglGetError_p());
+        if (!bindResult) printf("EGLBridge: bind failed: %x\n", eglGetError_p());
     }
 
-    int libgl_es = strtol(getenv("LIBGL_ES"), NULL, 0);
-    if(libgl_es < 0 || libgl_es > INT16_MAX) libgl_es = 2;
+    const char* libglEsEnv = getenv("LIBGL_ES");
+    int libgl_es = libglEsEnv != NULL ? (int) strtol(libglEsEnv, NULL, 0) : 2;
+    if(libgl_es <= 0 || libgl_es > INT16_MAX) libgl_es = 2;
     const EGLint egl_context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, libgl_es, EGL_NONE };
     bundle->context = eglCreateContext_p(g_EglDisplay, bundle->config, share == NULL ? EGL_NO_CONTEXT : share->context, egl_context_attributes);
 
@@ -107,32 +110,23 @@ gl_render_window_t* gl_init_context(gl_render_window_t *share) {
 }
 
 void gl_swap_surface(gl_render_window_t* bundle) {
-    /*
-     * In some cases (see MinecraftGLSurface.start(), android kills the surface automatically for
-     * us, if we try to release/destroy it, we SIGSEGV. Check if we are -19x-19 or some other
-     * invalid value and skip the release because Android decided to handle releasing it for us.
-     * This goes against every piece of documentation I have ever seen but who actually reads those?
-     *
-     * Some drivers take forever to properly destroy the surface, they do it part at a time or
-     * some other garbage while SIGSEGVing us if we try releasing while they're in the middle of
-     * turning the surface dead. This makes the width and height make it look valid when it actually
-     * isn't so we wait for them and hope there is no race condition of both us and Android trying
-     * to release the surface. This seems driver dependent as AVD and Waydroid do not need 0.75s
-     * to set the bloody height and width to their proper values. They just do it, instantly.
-     */
-    usleep(750000); // An overkill amount of time to wait for a surface to finish dying
-    int32_t nativeWindowWidth = ANativeWindow_getWidth(pojav_environ->pojavWindow);
-    int32_t nativeWindowHeight = ANativeWindow_getHeight(pojav_environ->pojavWindow);
-    if ((nativeWindowWidth > 0) || (nativeWindowHeight > 0)) {
-        LOGI("Native surface dimensions (%d x %d)\n",
-             nativeWindowWidth, nativeWindowHeight);
+    // Only wait and tear down when an old surface actually exists (skips 750ms stall on initial launch).
+    if (bundle->surface != NULL || bundle->nativeSurface != NULL) {
+        usleep(750000);
         if (bundle->nativeSurface != NULL) {
-            ANativeWindow_release(bundle->nativeSurface);
+            int32_t oldW = ANativeWindow_getWidth(bundle->nativeSurface);
+            int32_t oldH = ANativeWindow_getHeight(bundle->nativeSurface);
+            if (oldW > 0 || oldH > 0) {
+                ANativeWindow_release(bundle->nativeSurface);
+                if (bundle->surface != NULL) eglDestroySurface_p(g_EglDisplay, bundle->surface);
+            } else {
+                LOGW("Old native surface dimensions (%d x %d) are invalid; skipping release.\n", oldW, oldH);
+            }
+            bundle->nativeSurface = NULL;
+        } else if (bundle->surface != NULL) {
+            eglDestroySurface_p(g_EglDisplay, bundle->surface);
         }
-        if (bundle->surface != NULL) eglDestroySurface_p(g_EglDisplay, bundle->surface);
-    } else {
-        LOGW("Native surface dimensions (%d x %d) are invalid! Assuming given nativeSurface is bad.\n",
-             nativeWindowWidth, nativeWindowHeight);
+        bundle->surface = NULL;
     }
     if(bundle->newNativeSurface != NULL) {
         LOGI("Switching to new native surface");
@@ -196,15 +190,16 @@ void gl_swap_buffers() {
         eglMakeCurrent_p(g_EglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); //detach everything to destroy the old EGLSurface
         gl_swap_surface(currentBundle);
         eglMakeCurrent_p(g_EglDisplay, currentBundle->surface, currentBundle->surface, currentBundle->context);
+        if (s_force_uncap) gl_swap_interval(0);
         currentBundle->state = STATE_RENDERER_ALIVE;
     }
-    if (s_force_uncap) gl_swap_interval(0);
     if(currentBundle->surface != NULL)
         if(!eglSwapBuffers_p(g_EglDisplay, currentBundle->surface) && eglGetError_p() == EGL_BAD_SURFACE) {
             eglMakeCurrent_p(g_EglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             currentBundle->newNativeSurface = NULL;
             gl_swap_surface(currentBundle);
             eglMakeCurrent_p(g_EglDisplay, currentBundle->surface, currentBundle->surface, currentBundle->context);
+            if (s_force_uncap) gl_swap_interval(0);
             LOGI("The window has died, awaiting window change");
     }
 

@@ -51,7 +51,10 @@ public class NeoForgeDownloadTask implements Runnable, Tools.DownloaderFeedback 
             DownloadUtils.downloadFileMonitored(mDownloadUrl, destinationFile, buffer, this);
             ForgeDownloadTask.prewarmInstallerJar(destinationFile, null, "NeoForge " + mLoaderVersion, this);
             mListener.onDownloadFinished(destinationFile);
-        }catch (FileNotFoundException e) {
+        } catch (DownloadUtils.HttpStatusException e) {
+            if (e.statusCode == 404) mListener.onDataNotAvailable();
+            else mListener.onDownloadError(e);
+        } catch (FileNotFoundException e) {
             mListener.onDataNotAvailable();
         } catch (IOException e) {
             mListener.onDownloadError(e);
@@ -76,8 +79,7 @@ public class NeoForgeDownloadTask implements Runnable, Tools.DownloaderFeedback 
         List<String> neoforgeVersions = NeoForgeInstallFragment.downloadNeoForgeVersions();
         if(neoforgeVersions == null) return false;
         for(String versionName : neoforgeVersions) {
-            if(!versionName.startsWith(mLoaderVersion)) continue;
-            return true;
+            if(versionName.equals(mLoaderVersion)) return true;
         }
         return false;
     }

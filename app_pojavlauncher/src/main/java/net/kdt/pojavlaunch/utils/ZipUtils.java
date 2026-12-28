@@ -38,6 +38,8 @@ public class ZipUtils {
      */
     public static void zipExtract(ZipFile zipFile, String dirName, File destination) throws IOException {
         Enumeration<? extends ZipEntry> zipEntries = zipFile.entries();
+        String destCanonical = destination.getCanonicalPath();
+        String destPrefix = destCanonical.endsWith(File.separator) ? destCanonical : destCanonical + File.separator;
 
         int dirNameLen = dirName.length();
         while(zipEntries.hasMoreElements()) {
@@ -47,6 +49,10 @@ public class ZipUtils {
             if (entryName.contains("__MACOSX") || entryName.endsWith(".DS_Store")) continue;
             if(!entryName.startsWith(dirName) || zipEntry.isDirectory()) continue;
             File zipDestination = new File(destination, entryName.substring(dirNameLen));
+            String entryCanonical = zipDestination.getCanonicalPath();
+            if (!entryCanonical.startsWith(destPrefix)) {
+                throw new IOException("Blocked Zip Slip entry: " + zipEntry.getName());
+            }
             FileUtils.ensureParentDirectory(zipDestination);
             try (InputStream inputStream = zipFile.getInputStream(zipEntry);
                  OutputStream outputStream = new FileOutputStream(zipDestination)) {

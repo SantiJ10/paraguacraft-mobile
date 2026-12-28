@@ -112,7 +112,7 @@ JNIEXPORT void JNICALL Java_net_kdt_pojavlaunch_utils_JREUtils_setLdLibraryPath(
 		if (updateLdLibPath == NULL) {
 			char *dl_error_c = dlerror();
 			LOGE("Error getting symbol android_update_LD_LIBRARY_PATH: %s", dl_error_c);
-			// (*env)->ThrowNew(env, exception_cls, dl_error_c);
+			return;
 		}
 	}
 	
@@ -127,12 +127,14 @@ JNIEXPORT jboolean JNICALL Java_net_kdt_pojavlaunch_utils_JREUtils_dlopen(JNIEnv
 	void* handle = dlopen(nameUtf, RTLD_GLOBAL | RTLD_LAZY);
 	if (!handle) {
 		LOGE("dlopen %s failed: %s", nameUtf, dlerror());
-		// If fail, attempt to use escaped namespace. This gives us access to the symbols while
-		// still tricking android into loading private API libs :p
-
-        if(!linker_ns_dlopen(nameUtf, RTLD_GLOBAL | RTLD_LAZY, app_escapeNs)){
-			LOGE("escaped dlopen %s failed: %s", nameUtf, dlerror());
-		} else LOGW("escaped dlopen %s success. are you sure this was supposed to be escaped?", nameUtf);
+		if (app_escapeNs != NULL) {
+			handle = linker_ns_dlopen(nameUtf, RTLD_GLOBAL | RTLD_LAZY, app_escapeNs);
+			if (!handle) {
+				LOGE("escaped dlopen %s failed: %s", nameUtf, dlerror());
+			} else {
+				LOGW("escaped dlopen %s success.", nameUtf);
+			}
+		}
 	} else {
 		LOGD("dlopen %s success", nameUtf);
 	}

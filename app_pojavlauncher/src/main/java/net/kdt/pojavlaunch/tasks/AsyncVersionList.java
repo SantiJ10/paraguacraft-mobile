@@ -39,15 +39,17 @@ public class AsyncVersionList {
 
             // Fallback when no network or not needed
             if (versionList == null) {
-                try {
-                    versionList = Tools.GLOBAL_GSON.fromJson(new JsonReader(new FileReader(versionFile)), JMinecraftVersionList.class);
+                try (JsonReader reader = new JsonReader(new FileReader(versionFile))) {
+                    versionList = Tools.GLOBAL_GSON.fromJson(reader, JMinecraftVersionList.class);
                 } catch (FileNotFoundException e) {
                     e.printStackTrace();
-                } catch (JsonIOException | JsonSyntaxException e) {
+                } catch (JsonIOException | JsonSyntaxException | IOException e) {
                     e.printStackTrace();
                     versionFile.delete();
-                    if(!secondPass)
+                    if(!secondPass) {
                         getVersionList(listener, true);
+                        return;
+                    }
                 }
             }
 
@@ -66,11 +68,17 @@ public class AsyncVersionList {
             list = Tools.GLOBAL_GSON.fromJson(jsonString, JMinecraftVersionList.class);
             Log.i("ExtVL","Downloaded the version list, len=" + list.versions.length);
 
-            // Then save the version list
-            //TODO make it not save at times ?
-            FileOutputStream fos = new FileOutputStream(Tools.DIR_CACHE + "/version_list.json");
-            fos.write(jsonString.getBytes());
-            fos.close();
+            File out = new File(Tools.DIR_CACHE, "version_list.json");
+            File tmp = new File(Tools.DIR_CACHE, "version_list.json.tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(jsonString.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                fos.flush();
+            }
+            if (out.exists()) out.delete();
+            if (!tmp.renameTo(out)) {
+                Tools.write(out.getAbsolutePath(), jsonString);
+                tmp.delete();
+            }
 
 
 

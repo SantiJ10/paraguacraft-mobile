@@ -29,13 +29,15 @@ void bigcore_set_affinity() {
         bigcore_format_cpu_path(path_buffer, corecnt);
         int corefreqfd = open(path_buffer, O_RDONLY);
         if(corefreqfd != -1) {
-            ssize_t read_count = read(corefreqfd, freq_buffer, FREQ_MAX);
+            ssize_t read_count = read(corefreqfd, freq_buffer, FREQ_MAX - 1);
             close(corefreqfd);
-            freq_buffer[read_count] = 0;
-            core_freq = strtoul(freq_buffer, &discard, 10);
-            if(core_freq >= max_freq) {
-                max_freq = core_freq;
-                big_core_id = corecnt;
+            if (read_count > 0) {
+                freq_buffer[read_count] = 0;
+                core_freq = strtoul(freq_buffer, &discard, 10);
+                if(core_freq >= max_freq) {
+                    max_freq = core_freq;
+                    big_core_id = corecnt;
+                }
             }
         }else{
             break;

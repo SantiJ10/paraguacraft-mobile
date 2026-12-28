@@ -175,8 +175,8 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
         };
 
         // Recompute the gui scale when options are changed
-        MCOptionUtils.MCOptionListener optionListener = MCOptionUtils::getMcScale;
-        MCOptionUtils.addMCOptionListener(optionListener);
+        mOptionListener = MCOptionUtils::getMcScale;
+        MCOptionUtils.addMCOptionListener(mOptionListener);
         mControlLayout.setModifiable(false);
 
         // Listen to IME insets animation
@@ -408,11 +408,21 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
         super.onStop();
     }
 
+    private MCOptionUtils.MCOptionListener mOptionListener;
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        CallbackBridge.removeGrabListener(touchpad);
-        CallbackBridge.removeGrabListener(minecraftGLView);
+        if (mOptionListener != null) {
+            MCOptionUtils.removeMCOptionListener(mOptionListener);
+            mOptionListener = null;
+        }
+        net.paraguacraft.mobile.GameLoadOverlay.hide();
+        net.paraguacraft.mobile.BatterySaver.unwatchThermal(this);
+        if (touchpad != null) CallbackBridge.removeGrabListener(touchpad);
+        if (minecraftGLView != null) CallbackBridge.removeGrabListener(minecraftGLView);
+        touchpad = null;
+        touchCharInput = null;
         ContextExecutor.clearActivity();
     }
 

@@ -143,7 +143,7 @@
         {
           "slug": "iris",
           "versionId": "ogIRhnAJ",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "indium",
@@ -173,7 +173,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "D73h6MNI",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "modmenu",
@@ -233,7 +233,7 @@
         {
           "slug": "dynamic-fps",
           "versionId": "maKzAqnY",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "ixeris",
@@ -271,7 +271,7 @@
         {
           "slug": "iris",
           "versionId": "s5eFLITc",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "fabric-api",
@@ -296,7 +296,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "iwYUrQJO",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "modmenu",
@@ -376,7 +376,7 @@
         {
           "slug": "dynamic-fps",
           "versionId": "QwPQBhiQ",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "badoptimizations",
@@ -465,7 +465,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "OomXW3xp",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "clumps",
@@ -530,7 +530,8 @@
         {
           "slug": "sound-physics-remastered",
           "versionId": "qeWNOzYk",
-          "mobileLite": false
+          "mobileLite": false,
+          "mobileSkip": true
         }
       ]
     },
@@ -548,7 +549,7 @@
         {
           "slug": "iris",
           "versionId": "fDpuVzVr",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "fabric-api",
@@ -573,7 +574,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "4EwhsTu7",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "modmenu",
@@ -683,7 +684,7 @@
         {
           "slug": "dynamic-fps",
           "versionId": "Fab7e5Th",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "badoptimizations",
@@ -706,7 +707,7 @@
         {
           "slug": "iris",
           "versionId": "oaD6KQls",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "fabric-api",
@@ -731,7 +732,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "uJHxuQxy",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "modmenu",
@@ -801,7 +802,7 @@
         {
           "slug": "dynamic-fps",
           "versionId": "pC2JjFw1",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "better-block-entities",
@@ -889,7 +890,7 @@
         {
           "slug": "iris",
           "versionId": "bAdKrpw8",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "fabric-api",
@@ -904,7 +905,7 @@
         {
           "slug": "immediatelyfast",
           "versionId": "ugNfVpVH",
-          "mobileLite": true
+          "mobileLite": false
         },
         {
           "slug": "modmenu",

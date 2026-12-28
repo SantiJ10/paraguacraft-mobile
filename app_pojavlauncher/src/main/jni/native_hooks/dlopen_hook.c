@@ -6,6 +6,7 @@
 #include <bytehook.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 // WARNING: Hooking dlopen and dlsym does not work for all devices, seems to be a conflict with
@@ -45,6 +46,8 @@ static const char *redirect_dlopen_path(const char *filename) {
 }
 
 static void *sdl3_handle = NULL;
+static bool sdl3_lookup_done = false;
+static pthread_mutex_t sdl3_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static JNI_OnLoad_t orig_sdl3_JNI_OnLoad;
 
@@ -90,13 +93,23 @@ void *custom_dlsym(void *handle, const char *symbol) {
             handle,
             symbol);
     BYTEHOOK_POP_STACK();
-    if (sdl3_handle == NULL) sdl3_handle = dlopen("libSDL3.so", RTLD_LOCAL | RTLD_NOW);
-
-    if (sdl3_handle && handle == sdl3_handle && strcmp(symbol, "JNI_OnLoad") == 0) {
-        orig_sdl3_JNI_OnLoad = (JNI_OnLoad_t) result;
-        // This outputs in the minecraft logs
-        LOGI("Amethyst-Android: Intercepted SDL3 JNI_OnLoad: %p", result);
-        return (void *) custom_sdl3_JNI_OnLoad;
+    if (symbol != NULL && strcmp(symbol, "JNI_OnLoad") == 0) {
+        pthread_mutex_lock(&sdl3_mutex);
+        if (!sdl3_lookup_done) {
+            sdl3_handle = dlopen("libSDL3.so", RTLD_LOCAL | RTLD_NOLOAD);
+            if (sdl3_handle == NULL) {
+                sdl3_handle = dlopen("libSDL3.so", RTLD_LOCAL | RTLD_NOW);
+            }
+            sdl3_lookup_done = true;
+        }
+        void* cachedSdl3 = sdl3_handle;
+        if (cachedSdl3 && handle == cachedSdl3) {
+            orig_sdl3_JNI_OnLoad = (JNI_OnLoad_t) result;
+            pthread_mutex_unlock(&sdl3_mutex);
+            LOGI("Amethyst-Android: Intercepted SDL3 JNI_OnLoad: %p", result);
+            return (void *) custom_sdl3_JNI_OnLoad;
+        }
+        pthread_mutex_unlock(&sdl3_mutex);
     }
     return result;
 }

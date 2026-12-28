@@ -110,36 +110,42 @@ public class AsyncAssetManager {
             ProgressLayout.clearProgress(ProgressLayout.EXTRACT_COMPONENTS);
         });
     }
-    // Piggybacks off of the java modules extracting later to use their version files for update checks
-    // This is indeed prone to breaking.
-    private static void unpackLwjglNatives(Context ctx) throws IOException {
+    public static synchronized void unpackLwjglNatives(Context ctx) throws IOException {
         AssetManager am = ctx.getAssets();
         String rootDir = Tools.DIR_DATA;
         String sArch = archAsStringAndroid(getDeviceArchitecture());
 
         String[] lwjglVersions = {"3.3.3", "3.4.1"};
         for (String lwjglVer : lwjglVersions) {
-            File versionFile = new File(Tools.DIR_GAME_HOME + String.format("/lwjgl3/%s/version", lwjglVer));
-            InputStream is = am.open("components/lwjgl3/" + lwjglVer + "/version");
             String pathToLwjglNatives = String.format("lwjgl-%s-natives/", lwjglVer) + sArch;
+            File nativesDir = new File(rootDir, pathToLwjglNatives);
+            File stampFile = new File(nativesDir, "version");
+            String expectedVersion;
+            try (InputStream is = am.open("components/lwjgl3/" + lwjglVer + "/version")) {
+                expectedVersion = Tools.read(is);
+            }
 
             boolean shouldUpdate = true;
-            if (versionFile.exists()) {
-                FileInputStream fis = new FileInputStream(versionFile);
-                String release1 = Tools.read(is);
-                String release2 = Tools.read(fis);
-                if (release1.equals(release2))
-                    shouldUpdate = false;
+            if (stampFile.isFile()) {
+                try (FileInputStream fis = new FileInputStream(stampFile)) {
+                    if (expectedVersion.equals(Tools.read(fis))) {
+                        shouldUpdate = false;
+                    }
+                } catch (IOException ignored) {}
             }
 
             if (shouldUpdate) {
-                Log.i("UnpackLwjgl", lwjglVer + " was installed manually, or does not exist, unpacking new...");
+                Log.i("UnpackLwjgl", lwjglVer + " natives missing or outdated, unpacking...");
+                nativesDir.mkdirs();
                 String[] fileList = am.list("components/" + pathToLwjglNatives);
-                for (String fileName : fileList) {
-                    Tools.copyAssetFile(ctx, "components/" + pathToLwjglNatives + "/" + fileName, rootDir + "/" + pathToLwjglNatives, true);
+                if (fileList != null) {
+                    for (String fileName : fileList) {
+                        Tools.copyAssetFile(ctx, "components/" + pathToLwjglNatives + "/" + fileName, rootDir + "/" + pathToLwjglNatives, true);
+                    }
                 }
+                Tools.write(stampFile.getAbsolutePath(), expectedVersion);
             } else {
-                Log.i("UnpackLwjgl", lwjglVer + " is up-to-date with the launcher, continuing...");
+                Log.i("UnpackLwjgl", lwjglVer + " natives are up-to-date, continuing...");
             }
         }
     }
@@ -148,36 +154,41 @@ public class AsyncAssetManager {
         AssetManager am = ctx.getAssets();
         String rootDir = privateDirectory ? Tools.DIR_DATA : Tools.DIR_GAME_HOME;
 
-        File versionFile = new File(rootDir + "/" + component + "/version");
-        InputStream is = am.open("components/" + component + "/version");
-        if(!versionFile.exists()) {
-            if (versionFile.getParentFile().exists() && versionFile.getParentFile().isDirectory()) {
-                FileUtils.deleteDirectory(versionFile.getParentFile());
-            }
-            versionFile.getParentFile().mkdir();
+        File componentDir = new File(rootDir, component);
+        File versionFile = new File(componentDir, "version");
+        String expectedVersion;
+        try (InputStream is = am.open("components/" + component + "/version")) {
+            expectedVersion = Tools.read(is);
+        }
 
-            Log.i("UnpackPrep", component + ": Pack was installed manually, or does not exist, unpacking new...");
-            String[] fileList = am.list("components/" + component);
-            for(String s : fileList) {
-                Tools.copyAssetFile(ctx, "components/" + component + "/" + s, rootDir + "/" + component, true);
-            }
-        } else {
-            FileInputStream fis = new FileInputStream(versionFile);
-            String release1 = Tools.read(is);
-            String release2 = Tools.read(fis);
-            if (!release1.equals(release2)) {
-                if (versionFile.getParentFile().exists() && versionFile.getParentFile().isDirectory()) {
-                    FileUtils.deleteDirectory(versionFile.getParentFile());
+        boolean needsUnpack = true;
+        if (versionFile.isFile()) {
+            try (FileInputStream fis = new FileInputStream(versionFile)) {
+                if (expectedVersion.equals(Tools.read(fis))) {
+                    needsUnpack = false;
                 }
-                versionFile.getParentFile().mkdir();
+            } catch (IOException ignored) {}
+        }
 
-                String[] fileList = am.list("components/" + component);
-                for (String fileName : fileList) {
-                    Tools.copyAssetFile(ctx, "components/" + component + "/" + fileName, rootDir + "/" + component, true);
-                }
-            } else {
-                Log.i("UnpackPrep", component + ": Pack is up-to-date with the launcher, continuing...");
+        if (!needsUnpack) {
+            Log.i("UnpackPrep", component + ": Pack is up-to-date with the launcher, continuing...");
+            return;
+        }
+
+        if (componentDir.exists() && componentDir.isDirectory()) {
+            FileUtils.deleteDirectory(componentDir);
+        }
+        componentDir.mkdirs();
+
+        Log.i("UnpackPrep", component + ": Unpacking component...");
+        String[] fileList = am.list("components/" + component);
+        if (fileList != null) {
+            // Copy all payload files BEFORE writing the version stamp so interrupted unpacks are always detected.
+            for (String fileName : fileList) {
+                if ("version".equals(fileName)) continue;
+                Tools.copyAssetFile(ctx, "components/" + component + "/" + fileName, componentDir.getAbsolutePath(), true);
             }
+            Tools.copyAssetFile(ctx, "components/" + component + "/version", componentDir.getAbsolutePath(), true);
         }
     }
 }

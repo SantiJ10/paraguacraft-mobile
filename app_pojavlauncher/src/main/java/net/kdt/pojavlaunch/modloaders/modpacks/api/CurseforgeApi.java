@@ -80,6 +80,8 @@ public class CurseforgeApi implements ModpackApi{
         if (!searchFilters.isModpack && "mod".equals(type) && searchFilters.loader != null) {
             if ("forge".equals(searchFilters.loader)) params.put("modLoaderType", 1);
             else if ("fabric".equals(searchFilters.loader)) params.put("modLoaderType", 4);
+            else if ("quilt".equals(searchFilters.loader)) params.put("modLoaderType", 5);
+            else if ("neoforge".equals(searchFilters.loader)) params.put("modLoaderType", 6);
         }
         if(previousPageResult != null)
             params.put("index", curseforgeSearchResult.previousOffset);
@@ -93,10 +95,8 @@ public class CurseforgeApi implements ModpackApi{
         for(int i = 0; i < dataArray.size(); i++) {
             JsonObject dataElement = dataArray.get(i).getAsJsonObject();
             JsonElement allowModDistribution = dataElement.get("allowModDistribution");
-            // Gson automatically casts null to false, which leans to issues
-            // So, only check the distribution flag if it is non-null
-            if(!allowModDistribution.isJsonNull() && !allowModDistribution.getAsBoolean()) {
-                Log.i("CurseforgeApi", "Skipping modpack "+dataElement.get("name").getAsString() + " because curseforge sucks");
+            if(allowModDistribution != null && !allowModDistribution.isJsonNull() && !allowModDistribution.getAsBoolean()) {
+                Log.i("CurseforgeApi", "Skipping item "+dataElement.get("name").getAsString() + " because allowModDistribution=false");
                 continue;
             }
             String logoUrl = "";
@@ -249,11 +249,24 @@ public class CurseforgeApi implements ModpackApi{
             for(int i = 0; i < fileCount; i++) {
                 final CurseManifest.CurseFile curseFile = curseManifest.files[i];
                 modDownloader.submitDownload(()->{
-                    String url = getDownloadUrl(curseFile.projectID, curseFile.fileID);
-                    if(url == null && curseFile.required)
+                    JsonObject fileResp = mApiHandler.get(String.format("mods/%s/files/%s", curseFile.projectID, curseFile.fileID), JsonObject.class);
+                    JsonObject modData = GsonJsonUtils.getJsonObjectSafe(fileResp, "data");
+                    String url = null;
+                    String sha1 = null;
+                    if (modData != null) {
+                        url = GsonJsonUtils.getStringSafe(modData, "downloadUrl");
+                        sha1 = getSha1FromModData(modData);
+                        if (url == null || url.isEmpty()) {
+                            url = buildEdgeUrl(modData);
+                        }
+                    }
+                    if (url == null || url.isEmpty()) {
+                        url = getDownloadUrl(curseFile.projectID, curseFile.fileID);
+                    }
+                    if((url == null || url.isEmpty()) && curseFile.required)
                         throw new IOException("Failed to obtain download URL for "+curseFile.projectID+" "+curseFile.fileID);
-                    else if(url == null) return null;
-                    return new ModDownloader.FileInfo(url, FileUtils.getFileName(url), getDownloadSha1(curseFile.projectID, curseFile.fileID));
+                    else if(url == null || url.isEmpty()) return null;
+                    return new ModDownloader.FileInfo(url, FileUtils.getFileName(url), sha1);
                 });
             }
             modDownloader.awaitFinish((c,m)->
@@ -277,6 +290,7 @@ public class CurseforgeApi implements ModpackApi{
         if(primaryModLoader == null) primaryModLoader = minecraft.modLoaders[0];
         String modLoaderId = primaryModLoader.id;
         int dashIndex = modLoaderId.indexOf('-');
+        if (dashIndex <= 0 || dashIndex + 1 >= modLoaderId.length()) return null;
         String modLoaderName = modLoaderId.substring(0, dashIndex);
         String modLoaderVersion = modLoaderId.substring(dashIndex+1);
         Log.i("CurseforgeApi", modLoaderId + " " + modLoaderName + " "+modLoaderVersion);
@@ -298,21 +312,26 @@ public class CurseforgeApi implements ModpackApi{
         return new ModLoader(modLoaderTypeInt, modLoaderVersion, minecraft.version);
     }
 
+    private static @Nullable String buildEdgeUrl(JsonObject modData) {
+        if (modData == null || !modData.has("id") || !modData.has("fileName")) return null;
+        int id = modData.get("id").getAsInt();
+        String rawFileName = modData.get("fileName").getAsString();
+        try {
+            String encoded = java.net.URLEncoder.encode(rawFileName, "UTF-8").replace("+", "%20");
+            return String.format("https://edge.forgecdn.net/files/%s/%s/%s", id / 1000, id % 1000, encoded);
+        } catch (Exception e) {
+            return String.format("https://edge.forgecdn.net/files/%s/%s/%s", id / 1000, id % 1000, rawFileName);
+        }
+    }
+
     private String getDownloadUrl(long projectID, long fileID) {
-        // First try the official api endpoint
         JsonObject response = mApiHandler.get("mods/"+projectID+"/files/"+fileID+"/download-url", JsonObject.class);
-        if (response != null && !response.get("data").isJsonNull())
+        if (response != null && response.has("data") && !response.get("data").isJsonNull())
             return response.get("data").getAsString();
 
-        // Otherwise, fallback to building an edge link
         JsonObject fallbackResponse = mApiHandler.get(String.format("mods/%s/files/%s", projectID, fileID), JsonObject.class);
-        if (fallbackResponse != null && !fallbackResponse.get("data").isJsonNull()){
-            JsonObject modData = fallbackResponse.get("data").getAsJsonObject();
-            int id = modData.get("id").getAsInt();
-            return String.format("https://edge.forgecdn.net/files/%s/%s/%s", id/1000, id % 1000, modData.get("fileName").getAsString());
-        }
-
-        return null;
+        JsonObject modData = GsonJsonUtils.getJsonObjectSafe(fallbackResponse, "data");
+        return buildEdgeUrl(modData);
     }
 
     private @Nullable String getDownloadSha1(long projectID, long fileID) {

@@ -61,16 +61,26 @@ public class ForgeUtils {
     public static boolean supportsHeadlessCli(File modInstallerJar) {
         if (modInstallerJar == null || !modInstallerJar.isFile()) return false;
         try (ZipFile zip = new ZipFile(modInstallerJar)) {
-            if (zip.getEntry("net/minecraftforge/installer/SimpleInstaller.class") == null
-                    && zip.getEntry("net/neoforged/installer/SimpleInstaller.class") == null) {
-                return false;
+            ZipEntry simpleInstaller = zip.getEntry("net/minecraftforge/installer/SimpleInstaller.class");
+            String expectedFlag = "installClient";
+            if (simpleInstaller == null) {
+                simpleInstaller = zip.getEntry("net/neoforged/installer/SimpleInstaller.class");
+                expectedFlag = "install-client";
             }
+            if (simpleInstaller == null) return false;
             ZipEntry prof = zip.getEntry("install_profile.json");
             if (prof == null) return false;
             try (InputStream in = zip.getInputStream(prof)) {
                 String raw = Tools.read(in);
                 com.google.gson.JsonObject root = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
-                return root.has("spec");
+                if (!root.has("spec")) return false;
+            }
+            // Verify SimpleInstaller.class constant pool actually declares the headless CLI flag
+            // (older Forge 2.0.x installers have "spec" and SimpleInstaller.class but lack --installClient).
+            try (InputStream clsIn = zip.getInputStream(simpleInstaller)) {
+                byte[] clsBytes = org.apache.commons.io.IOUtils.toByteArray(clsIn);
+                String latin = new String(clsBytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+                return latin.contains(expectedFlag);
             }
         } catch (Exception ignored) {
             return false;
@@ -151,6 +161,17 @@ public class ForgeUtils {
                 return mc + "-" + forge;
             }
         }
+        // Legacy Forge IDs like "1.8.9-forge1.8.9-11.15.1.2318-1.8.9"
+        int legIdx = versionId.indexOf("-forge");
+        if (legIdx > 0) {
+            String mc = versionId.substring(0, legIdx);
+            String rest = versionId.substring(legIdx + "-forge".length());
+            int dash = rest.indexOf('-');
+            if (dash >= 0 && dash + 1 < rest.length()) {
+                String forge = rest.substring(dash + 1);
+                if (!mc.isEmpty() && !forge.isEmpty()) return mc + "-" + forge;
+            }
+        }
         return null;
     }
 
@@ -170,18 +191,24 @@ public class ForgeUtils {
                 for (com.google.gson.JsonElement el : root.getAsJsonArray("libraries")) {
                     if (!el.isJsonObject()) continue;
                     com.google.gson.JsonObject lib = el.getAsJsonObject();
+                    if (lib.has("clientreq") && !lib.get("clientreq").getAsBoolean()) continue;
+                    String coordName = lib.has("name") ? lib.get("name").getAsString() : "";
+                    if (coordName.startsWith("org.lwjgl")) continue;
+
                     String path = null;
-                    boolean hasUrl = lib.has("url") && !lib.get("url").getAsString().isEmpty();
+                    boolean explicitEmptyArtifactUrl = false;
                     if (lib.has("downloads") && lib.get("downloads").isJsonObject()) {
                         com.google.gson.JsonObject dl = lib.getAsJsonObject("downloads");
                         if (dl.has("artifact") && dl.get("artifact").isJsonObject()) {
                             com.google.gson.JsonObject art = dl.getAsJsonObject("artifact");
                             if (art.has("path")) path = art.get("path").getAsString();
-                            if (art.has("url") && !art.get("url").getAsString().isEmpty()) hasUrl = true;
+                            if (art.has("url") && art.get("url").getAsString().isEmpty()) {
+                                explicitEmptyArtifactUrl = true;
+                            }
                         }
                     }
-                    if ((path == null || path.isEmpty()) && lib.has("name")) {
-                        path = ForgeDownloadTask.mavenCoordinateToPath(lib.get("name").getAsString());
+                    if ((path == null || path.isEmpty()) && !coordName.isEmpty()) {
+                        path = ForgeDownloadTask.mavenCoordinateToPath(coordName);
                     }
                     if (path != null && !path.isEmpty()) {
                         File libFile = new File(Tools.DIR_HOME_LIBRARY, path);
@@ -189,7 +216,14 @@ public class ForgeUtils {
                             android.util.Log.w("ForgeUtils", "Deleting corrupt library JAR: " + libFile.getAbsolutePath());
                             libFile.delete();
                         }
-                        if (!hasUrl && !DownloadUtils.isValidZipOrJar(libFile)) {
+                        // Only require immediate presence for installer-generated/bundled artifacts
+                        // (explicit empty download url or core forge/neoforge/minecraft client jars),
+                        // NOT standard Mojang/Maven libraries that MinecraftDownloader downloads next.
+                        boolean isInstallerArtifact = explicitEmptyArtifactUrl
+                                || coordName.startsWith("net.minecraftforge:forge:")
+                                || coordName.startsWith("net.neoforged:neoforge:")
+                                || coordName.startsWith("net.minecraft:client:");
+                        if (isInstallerArtifact && !DownloadUtils.isValidZipOrJar(libFile)) {
                             android.util.Log.w("ForgeUtils", "Missing installer-bundled library JAR: " + libFile.getAbsolutePath());
                             if (deleteJsonIfIncomplete) versionJson.delete();
                             return false;
@@ -258,16 +292,19 @@ public class ForgeUtils {
                     return false;
                 }
             } else if (mcVer != null && neoFormVer != null) {
+                // NeoForge 20.4 produced client-srg.jar; NeoForge 20.5+ (MC 1.20.5/1.21.x) switched to Mojang mappings
+                // and produces client-slim.jar + client-extra.jar (and/or neoforge client-patched) without client-srg.jar.
                 File srgJar = new File(Tools.DIR_HOME_LIBRARY,
                         "net/minecraft/client/" + mcVer + "-" + neoFormVer + "/client-" + mcVer + "-" + neoFormVer + "-srg.jar");
                 File extraJar = new File(Tools.DIR_HOME_LIBRARY,
                         "net/minecraft/client/" + mcVer + "-" + neoFormVer + "/client-" + mcVer + "-" + neoFormVer + "-extra.jar");
                 File slimJar = new File(Tools.DIR_HOME_LIBRARY,
                         "net/minecraft/client/" + mcVer + "-" + neoFormVer + "/client-" + mcVer + "-" + neoFormVer + "-slim.jar");
+                if (srgJar.exists() && !DownloadUtils.isValidZipOrJar(srgJar)) srgJar.delete();
                 if (slimJar.exists() && !DownloadUtils.isValidZipOrJar(slimJar)) slimJar.delete();
-                if (!DownloadUtils.isValidZipOrJar(srgJar) || !DownloadUtils.isValidZipOrJar(extraJar)) {
-                    if (srgJar.exists() && !DownloadUtils.isValidZipOrJar(srgJar)) srgJar.delete();
-                    if (extraJar.exists() && !DownloadUtils.isValidZipOrJar(extraJar)) extraJar.delete();
+                if (extraJar.exists() && !DownloadUtils.isValidZipOrJar(extraJar)) extraJar.delete();
+                boolean hasClientCore = DownloadUtils.isValidZipOrJar(srgJar) || DownloadUtils.isValidZipOrJar(slimJar);
+                if (!hasClientCore || !DownloadUtils.isValidZipOrJar(extraJar)) {
                     if (deleteJsonIfIncomplete) versionJson.delete();
                     return false;
                 }

@@ -93,6 +93,11 @@ public class JREUtils {
         dlopen(findInLdLibPath("libfreetype.so"));
         dlopen(findInLdLibPath("libfontmanager.so"));
         for(File f : locateLibs(new File(jreHome, Tools.DIRNAME_HOME_JRE))) {
+            String libName = f.getName();
+            if ("libjsig.so".equals(libName) || "libjdwp.so".equals(libName)
+                    || "libsaproc.so".equals(libName) || "libdt_socket.so".equals(libName)) {
+                continue;
+            }
             dlopen(f.getAbsolutePath());
         }
         dlopen(NATIVE_LIB_DIR + "/libopenal.so");
@@ -145,6 +150,7 @@ public class JREUtils {
     }
 
     public static void relocateLibPath(Runtime runtime, String jreHome) {
+        Tools.DIRNAME_HOME_JRE = "lib";
         String JRE_ARCHITECTURE = runtime.arch;
         if (Architecture.archAsInt(JRE_ARCHITECTURE) == ARCH_X86){
             JRE_ARCHITECTURE = "i386/i486/i586";
@@ -212,8 +218,11 @@ public class JREUtils {
             envMap.put("POJAV_EMUI_ITERATOR_MITIGATE", "1");
 
 
-        // The OPEN GL version is changed according
-        envMap.put("LIBGL_ES", (String) ExtraCore.getValue(ExtraConstants.OPEN_GL_VERSION));
+        // Only populate LIBGL_ES if explicitly set; leaving it absent lets GLES autodetection run below.
+        String openGlVer = (String) ExtraCore.getValue(ExtraConstants.OPEN_GL_VERSION);
+        if (openGlVer != null && !openGlVer.isEmpty()) {
+            envMap.put("LIBGL_ES", openGlVer);
+        }
 
         envMap.put("MESA_GLSL_CACHE_DIR", Tools.DIR_CACHE.getAbsolutePath());
         envMap.put("force_glsl_extensions_warn", "true");
@@ -330,14 +339,16 @@ public class JREUtils {
     private static void readCustomEnv(Map<String, String> envMap) throws IOException {
         File customEnvFile = new File(Tools.DIR_GAME_HOME, "custom_env.txt");
         if (customEnvFile.exists() && customEnvFile.isFile()) {
-            BufferedReader reader = new BufferedReader(new FileReader(customEnvFile));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                // Not use split() as only split first one
-                int index = line.indexOf("=");
-                envMap.put(line.substring(0, index), line.substring(index + 1));
+            try (BufferedReader reader = new BufferedReader(new FileReader(customEnvFile))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                    int index = trimmed.indexOf('=');
+                    if (index <= 0) continue;
+                    envMap.put(trimmed.substring(0, index).trim(), trimmed.substring(index + 1));
+                }
             }
-            reader.close();
         }
     }
     public static volatile Runnable sBeforeSuccessExitHook;
@@ -422,13 +433,19 @@ public class JREUtils {
 
         // Adds/changes methods for game compatibility (do NOT attach to mod installers where gameDirectory == null)
         if (gameDirectory != null) {
-            userArgs.add("-javaagent:" + new File(Tools.DIR_DATA, "MioLibPatcher/MioLibPatcher.jar").getAbsolutePath());
-            userArgs.add("-Dmiolibpatcher.alc10=true");
+            File mioJar = new File(Tools.DIR_DATA, "MioLibPatcher/MioLibPatcher.jar");
+            if (mioJar.isFile()) {
+                userArgs.add("-javaagent:" + mioJar.getAbsolutePath());
+                if (Tools.iLwjglVersion > 0 && Tools.iLwjglVersion <= 299) {
+                    userArgs.add("-Dmiolibpatcher.alc10=true");
+                }
+            } else {
+                Log.w("JREUtils", "MioLibPatcher.jar missing, launching without javaagent");
+            }
         }
 
         userArgs.addAll(JVMArgs);
         activity.runOnUiThread(() -> Toast.makeText(activity, activity.getString(R.string.autoram_info_msg,LauncherPreferences.PREF_RAM_ALLOCATION), Toast.LENGTH_SHORT).show());
-        System.out.println(JVMArgs);
 
         initJavaRuntime(runtimeHome);
         JREUtils.setupExitMethod(activity.getApplication());
@@ -478,7 +495,6 @@ public class JREUtils {
                 "-Dos.name=Linux",
                 "-Dos.version=Android-" + Build.VERSION.RELEASE,
                 "-Dpojav.path.minecraft=" + Tools.DIR_GAME_NEW,
-                "-Dpojav.path.private.account=" + Tools.DIR_ACCOUNT_NEW,
                 "-Duser.timezone=" + TimeZone.getDefault().getID(),
 
                 "-Dorg.lwjgl.vulkan.libname=libvulkan.so",
@@ -526,6 +542,8 @@ public class JREUtils {
             }
         }
         if (!hasCustomGc) {
+            int ramMb = LauncherPreferences.PREF_RAM_ALLOCATION;
+            String regionSize = ramMb <= 1536 ? "2M" : (ramMb <= 3072 ? "4M" : "8M");
             String[] g1Flags = new String[]{
                     "-XX:+UnlockExperimentalVMOptions",
                     "-XX:+UseG1GC",
@@ -533,7 +551,7 @@ public class JREUtils {
                     "-XX:MaxGCPauseMillis=50",
                     "-XX:G1NewSizePercent=20",
                     "-XX:G1ReservePercent=20",
-                    "-XX:G1HeapRegionSize=16M"
+                    "-XX:G1HeapRegionSize=" + regionSize
             };
             for (String flag : g1Flags) {
                 int eq = flag.indexOf('=');
@@ -563,48 +581,34 @@ public class JREUtils {
      * @return Parsed args as an ArrayList
      */
     public static ArrayList<String> parseJavaArguments(String args){
-        ArrayList<String> parsedArguments = new ArrayList<>(0);
-        args = args.trim().replace(" ", "");
-        //For each prefixes, we separate args.
-        String[] separators = new String[]{"-XX:-","-XX:+", "-XX:","--", "-D", "-X", "-javaagent:", "-verbose"};
-        for(String prefix : separators){
-            while (true){
-                int start = args.indexOf(prefix);
-                if(start == -1) break;
-                //Get the end of the current argument by checking the nearest separator
-                int end = -1;
-                for(String separator: separators){
-                    int tempEnd = args.indexOf(separator, start + prefix.length());
-                    if(tempEnd == -1) continue;
-                    if(end == -1){
-                        end = tempEnd;
-                        continue;
-                    }
-                    end = Math.min(end, tempEnd);
+        ArrayList<String> parsedArguments = new ArrayList<>();
+        if (args == null || args.trim().isEmpty()) return parsedArguments;
+        StringBuilder current = new StringBuilder();
+        boolean inSingle = false;
+        boolean inDouble = false;
+        boolean escaping = false;
+        for (int i = 0; i < args.length(); i++) {
+            char c = args.charAt(i);
+            if (escaping) {
+                current.append(c);
+                escaping = false;
+            } else if (c == '\\' && !inSingle) {
+                escaping = true;
+            } else if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (Character.isWhitespace(c) && !inSingle && !inDouble) {
+                if (current.length() > 0) {
+                    parsedArguments.add(current.toString());
+                    current.setLength(0);
                 }
-                //Fallback
-                if(end == -1) end = args.length();
-
-                //Extract it
-                String parsedSubString = args.substring(start, end);
-                args = args.replace(parsedSubString, "");
-
-                //Check if two args aren't bundled together by mistake
-                if(parsedSubString.indexOf('=') == parsedSubString.lastIndexOf('=')) {
-                    int arraySize = parsedArguments.size();
-                    if(arraySize > 0){
-                        String lastString = parsedArguments.get(arraySize - 1);
-                        // Looking for list elements
-                        if(lastString.charAt(lastString.length() - 1) == ',' ||
-                                parsedSubString.contains(",")){
-                            parsedArguments.set(arraySize - 1, lastString + parsedSubString);
-                            continue;
-                        }
-                    }
-                    parsedArguments.add(parsedSubString);
-                }
-                else Log.w("JAVA ARGS PARSER", "Removed improper arguments: " + parsedSubString);
+            } else {
+                current.append(c);
             }
+        }
+        if (current.length() > 0) {
+            parsedArguments.add(current.toString());
         }
         return parsedArguments;
     }
@@ -646,6 +650,13 @@ public class JREUtils {
             Log.e("RENDER_LIBRARY","Failed to load renderer " + renderLibrary + ". Falling back to SFPEW/MobileGlues");
             LOCAL_RENDERER = "opengles_mobileglues";
             renderLibrary = "libmobileglues.so";
+            try {
+                Os.setenv("AMETHYST_RENDERER", LOCAL_RENDERER, true);
+                Os.setenv("MG_DIR_PATH", Tools.DIR_DATA + "/MobileGlues", true);
+                Os.setenv("LIBGL_ES", "3", true);
+                Os.setenv("POJAVEXEC_EGL", renderLibrary, true);
+                if (Tools.useSFPEW) Os.setenv("SFPEW_EGL", renderLibrary, true);
+            } catch (ErrnoException ignored) {}
             dlopen(NATIVE_LIB_DIR + "/libmobileglues.so");
         }
 

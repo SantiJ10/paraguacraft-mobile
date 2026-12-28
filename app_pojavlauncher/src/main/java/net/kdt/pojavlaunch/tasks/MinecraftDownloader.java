@@ -91,20 +91,25 @@ public class MinecraftDownloader {
 
                     // See if provided version is a modded version and if that version depends on another jar, check for presence of both jar's .json.
                     try {
-                        // This reads the .json associated with the provided version. If it fails, we can assume it's not installed.
                         File providedJsonFile = new File(Tools.DIR_HOME_VERSION + "/" + realVersion + "/" + realVersion + ".json");
+                        if (!providedJsonFile.isFile() || providedJsonFile.length() == 0) {
+                            throw new RuntimeException("Minecraft " + versionMessage + " is needed by " + realVersion);
+                        }
                         JMinecraftVersionList.Version providedJson = Tools.GLOBAL_GSON.fromJson(Tools.read(providedJsonFile.getAbsolutePath()), JMinecraftVersionList.Version.class);
+                        if (providedJson == null) {
+                            throw new RuntimeException("Corrupt version JSON for " + realVersion);
+                        }
 
-                        // This checks if running modded version that depends on other jars, so we use that for the error message.
-                        File vanillaJsonFile = new File(Tools.DIR_HOME_VERSION + "/" + providedJson.inheritsFrom + "/" + providedJson.inheritsFrom + ".json");
+                        File vanillaJsonFile = providedJson.inheritsFrom != null
+                                ? new File(Tools.DIR_HOME_VERSION + "/" + providedJson.inheritsFrom + "/" + providedJson.inheritsFrom + ".json")
+                                : null;
                         versionMessage = providedJson.inheritsFrom != null ? providedJson.inheritsFrom : versionMessage;
 
                         File vanillaJar = providedJson.inheritsFrom != null
                                 ? new File(Tools.DIR_HOME_VERSION + "/" + providedJson.inheritsFrom + "/" + providedJson.inheritsFrom + ".jar")
                                 : new File(Tools.DIR_HOME_VERSION + "/" + realVersion + "/" + realVersion + ".jar");
 
-                        // Ensure they're both not some 0 byte corrupted json
-                        if (providedJsonFile.length() == 0 || vanillaJsonFile.exists() && vanillaJsonFile.length() == 0
+                        if ((vanillaJsonFile != null && (!vanillaJsonFile.isFile() || vanillaJsonFile.length() == 0))
                                 || !vanillaJar.exists() || vanillaJar.length() == 0){
                             throw new RuntimeException("Minecraft "+versionMessage+ " is needed by " +realVersion); }
 
@@ -167,21 +172,22 @@ public class MinecraftDownloader {
             }
             Exception thrownException = mDownloaderThreadException.get();
             if(thrownException != null) {
+                downloaderPool.shutdownNow();
                 throw thrownException;
             } else {
                 ensureJarFileCopy();
                 extractNatives(versionName);
             }
         }catch (InterruptedException e) {
-            // Interrupted while waiting, which means that the download was cancelled.
-            // Kill all downloading threads immediately, and ignore any exceptions thrown by them
             downloaderPool.shutdownNow();
+            Thread.currentThread().interrupt();
+            throw e;
         }
     }
 
     private void reportProgressFileCounter(double speed) {
         long dlFileCounter = mProcessedFileCounter.get();
-        int progress = (int)((dlFileCounter * 100L) / mTotalFileCount);
+        int progress = mTotalFileCount > 0 ? (int) Math.min(100L, (dlFileCounter * 100L) / mTotalFileCount) : 0;
         ProgressLayout.setProgress(ProgressLayout.DOWNLOAD_MINECRAFT, progress,
                 R.string.newdl_downloading_game_files, dlFileCounter,
                 mTotalFileCount, speed);
@@ -191,7 +197,7 @@ public class MinecraftDownloader {
         long dlFileSize = mProcessedSizeCounter.get();
         double dlSizeMegabytes = (double) dlFileSize / ONE_MEGABYTE;
         double dlTotalMegabytes = (double) mTotalSize / ONE_MEGABYTE;
-        int progress = (int)((dlFileSize * 100L) / mTotalSize);
+        int progress = mTotalSize > 0 ? (int) Math.min(100L, (dlFileSize * 100L) / mTotalSize) : 0;
         ProgressLayout.setProgress(ProgressLayout.DOWNLOAD_MINECRAFT, progress,
                 R.string.newdl_downloading_game_files_size, dlSizeMegabytes, dlTotalMegabytes, speed);
     }
@@ -390,10 +396,16 @@ public class MinecraftDownloader {
                 }
             }
             if(url == null) {
-                url = (dependentLibrary.url == null
-                        ? "https://libraries.minecraft.net/"
-                        : dependentLibrary.url.replace("http://","https://")) + libArtifactPath;
-                skipIfFailed = true;
+                if (dependentLibrary.url != null && !dependentLibrary.url.isEmpty()) {
+                    String base = dependentLibrary.url.replace("http://", "https://");
+                    if (!base.endsWith("/")) base += "/";
+                    url = base + libArtifactPath;
+                    // Libraries declaring an explicit Maven repo (Fabric/Quilt/Forge) are required; do not silently swallow network failures.
+                    skipIfFailed = false;
+                } else {
+                    url = "https://libraries.minecraft.net/" + libArtifactPath;
+                    skipIfFailed = true;
+                }
             }
             if(!LauncherPreferences.PREF_CHECK_LIBRARY_SHA) sha1 = null;
             scheduleDownload(new File(Tools.DIR_HOME_LIBRARY, libArtifactPath),
@@ -507,47 +519,46 @@ public class MinecraftDownloader {
          * this when downloading libraries without hashes in the json.
          */
         private void tryGetLibrarySha1() throws IOException {
-            File sha1CacheDir = new File(Tools.DIR_CACHE + "/sha1hashes");
-            File cacheFile = new File(sha1CacheDir.getAbsolutePath() + FileUtils.getFileName(mTargetUrl) + ".sha");
+            File sha1CacheDir = new File(Tools.DIR_CACHE, "sha1hashes");
+            File cacheFile = new File(sha1CacheDir, FileUtils.getFileName(mTargetUrl) + ".sha");
 
-            // Only use cache when its offline. No point in having cache invalidation now!
-            if (!isOnline || !LauncherPreferences.PREF_CHECK_LIBRARY_SHA) { // Well not only offlines..this setting speeds up launch times at least!
+            // Read local SHA-1 cache first to avoid 60+ blocking .sha1 HTTP requests on every launch.
+            if (cacheFile.isFile()) {
                 try (BufferedReader cacheFileReader = new BufferedReader(new FileReader(cacheFile))) {
-                    mTargetSha1 = cacheFileReader.readLine();
-                    if (mTargetSha1 != null) {
-                        Log.i("MinecraftDownloader", "Reading Hash from cache: " + mTargetSha1 + " from " + cacheFile);
-                    } else if (cacheFile.exists()) {
-                        Log.i("MinecraftDownloader", "Deleting invalid hash from cache: " + cacheFile);
-                        cacheFile.delete();
+                    String cached = cacheFileReader.readLine();
+                    if (cached != null && cached.trim().length() == 40) {
+                        mTargetSha1 = cached.trim();
+                        return;
                     }
-                } catch (FileNotFoundException ignored) {
+                    cacheFile.delete();
+                } catch (IOException ignored) {
                     mTargetSha1 = null;
-                    Log.w("MinecraftDownloader", "Failed to read hash for " + cacheFile);
                 }
+            }
+
+            if (!isOnline || !LauncherPreferences.PREF_CHECK_LIBRARY_SHA) {
                 return;
             }
 
+            // If a valid JAR/file is already on disk, skip remote .sha1 fetch when offline or already verified.
             String resultHash = null;
             try {
                 resultHash = downloadSha1();
-                // The hash is a 40-byte download.
                 mInternetUsageCounter.getAndAdd(40);
             } catch (IOException e) {
-                Log.i("MinecraftDownloader", "Failed to download hash", e);
-                if (cacheFile.exists() && new BufferedReader(new FileReader(cacheFile)).readLine() == null) {
-                    Log.i("MinecraftDownloader", "Deleting failed hash download from cache: " + cacheFile);
-                    cacheFile.delete();
-                }
+                Log.i("MinecraftDownloader", "Failed to download hash for " + FileUtils.getFileName(mTargetUrl));
             }
             if (resultHash != null) {
-                Log.i("MinecraftDownloader", "Got hash: " + resultHash + " for " + FileUtils.getFileName(mTargetUrl));
                 mTargetSha1 = resultHash;
                 if (!sha1CacheDir.exists()) {
-                    sha1CacheDir.mkdir(); // If mkdir() fails, something went wrong with initializing /data/data/. mkdirs() isn't used on purpose
+                    sha1CacheDir.mkdirs();
                 }
-                try (FileWriter writeHash = new FileWriter(cacheFile)) {
-                    Log.i("MinecraftDownloader", "Saving hash: " + resultHash + " for " + FileUtils.getFileName(mTargetUrl) + " to " + cacheFile);
+                File tmp = new File(sha1CacheDir, cacheFile.getName() + ".tmp");
+                try (FileWriter writeHash = new FileWriter(tmp)) {
                     writeHash.write(resultHash);
+                }
+                if (!tmp.renameTo(cacheFile)) {
+                    tmp.delete();
                 }
             }
         }
@@ -557,7 +568,7 @@ public class MinecraftDownloader {
             try {
                 runCatching();
             }catch (Exception e) {
-                mDownloaderThreadException.set(e);
+                mDownloaderThreadException.compareAndSet(null, e);
             }
         }
 
@@ -601,6 +612,7 @@ public class MinecraftDownloader {
         private void downloadFile() throws Exception {
             try {
                 DownloadUtils.ensureSha1(mTargetPath, mTargetSha1, () -> {
+                    mLastCurr = 0;
                     DownloadMirror.downloadFileMirrored(mDownloadClass, mTargetUrl, mTargetPath,
                             getLocalBuffer(), this);
                     return null;
@@ -618,7 +630,7 @@ public class MinecraftDownloader {
 
         @Override
         public void updateProgress(int curr, int max) {
-            int delta = curr - mLastCurr;
+            int delta = Math.max(0, curr - mLastCurr);
             mProcessedSizeCounter.addAndGet(delta);
             mInternetUsageCounter.addAndGet(delta);
             mLastCurr = curr;

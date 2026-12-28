@@ -164,15 +164,34 @@ public final class OptimizedInstaller {
         progress.onMessage("Listo: " + profileName(pack));
     }
 
+    private static final String MANAGED_MODS_FILE = ".pg_managed_mods.txt";
+
     public static void reinstallMods(Context ctx, OptimizedManifest.Pack pack, Progress progress) throws Exception {
         File gameDir = new File(Tools.DIR_GAME_HOME, gameDirName(pack));
         File mods = new File(gameDir, "mods");
+        File managedFile = new File(gameDir, MANAGED_MODS_FILE);
         if (mods.isDirectory()) {
-            File[] jars = mods.listFiles();
-            if (jars != null) {
-                for (File f : jars) {
-                    if (f.getName().endsWith(".jar")) //noinspection ResultOfMethodCallIgnored
-                        f.delete();
+            if (managedFile.isFile()) {
+                // Only remove manifest-managed JARs so user-installed Store mods are preserved.
+                try {
+                    String raw = Tools.read(managedFile.getAbsolutePath());
+                    for (String line : raw.split("\n")) {
+                        String name = line.trim();
+                        if (!name.isEmpty()) {
+                            File target = new File(mods, name);
+                            if (target.isFile()) //noinspection ResultOfMethodCallIgnored
+                                target.delete();
+                        }
+                    }
+                } catch (Exception ignored) {}
+            } else {
+                // Fallback for pre-tracking installs: delete only JARs matching pack's managed list after install.
+                File[] jars = mods.listFiles();
+                if (jars != null) {
+                    for (File f : jars) {
+                        if (f.getName().endsWith(".jar")) //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                    }
                 }
             }
         }
@@ -804,6 +823,7 @@ public final class OptimizedInstaller {
         final int total = wanted.size();
         final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger(0);
         final java.util.concurrent.atomic.AtomicReference<Exception> firstErr = new java.util.concurrent.atomic.AtomicReference<>(null);
+        final java.util.Set<String> installedManagedNames = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.min(6, total));
         for (JSONObject pin : wanted) {
             final String slug = pin.getString("slug");
@@ -812,30 +832,41 @@ public final class OptimizedInstaller {
             pool.execute(() -> {
                 if (firstErr.get() != null) return;
                 try {
-                    if (preloaded != null) {
-                        downloadModrinthVersionJson(preloaded, modsDir);
-                    } else {
-                        downloadModrinthVersion(vid, modsDir);
-                    }
+                    String installedName = preloaded != null
+                            ? downloadModrinthVersionJson(preloaded, modsDir)
+                            : downloadModrinthVersion(vid, modsDir);
+                    if (installedName != null) installedManagedNames.add(installedName);
                     int c = done.incrementAndGet();
                     progress.onMessage("Mods (" + c + "/" + total + "): " + slug);
                 } catch (Exception e) {
-                    firstErr.compareAndSet(null, e);
+                    if (firstErr.compareAndSet(null, e)) {
+                        pool.shutdownNow();
+                    }
                 }
             });
         }
         pool.shutdown();
-        //noinspection ResultOfMethodCallIgnored
-        pool.awaitTermination(15, java.util.concurrent.TimeUnit.MINUTES);
+        boolean finished = pool.awaitTermination(15, java.util.concurrent.TimeUnit.MINUTES);
         if (firstErr.get() != null) throw firstErr.get();
+        if (!finished) {
+            pool.shutdownNow();
+            throw new IOException("Tiempo agotado descargando mods de Modrinth.");
+        }
+        if (!installedManagedNames.isEmpty() && modsDir.getParentFile() != null) {
+            try {
+                StringBuilder sb = new StringBuilder();
+                for (String n : installedManagedNames) sb.append(n).append('\n');
+                Tools.write(new File(modsDir.getParentFile(), MANAGED_MODS_FILE).getAbsolutePath(), sb.toString());
+            } catch (Exception ignored) {}
+        }
     }
 
-    private static void downloadModrinthVersion(String versionId, File modsDir) throws Exception {
+    private static String downloadModrinthVersion(String versionId, File modsDir) throws Exception {
         String body = httpGet("https://api.modrinth.com/v2/version/" + versionId);
-        downloadModrinthVersionJson(new JSONObject(body), modsDir);
+        return downloadModrinthVersionJson(new JSONObject(body), modsDir);
     }
 
-    private static void downloadModrinthVersionJson(JSONObject json, File modsDir) throws Exception {
+    private static String downloadModrinthVersionJson(JSONObject json, File modsDir) throws Exception {
         JSONArray files = json.getJSONArray("files");
         JSONObject file = files.getJSONObject(0);
         for (int i = 0; i < files.length(); i++) {
@@ -857,26 +888,35 @@ public final class OptimizedInstaller {
         boolean validZip = !DownloadUtils.isZipOrJarExtension(dest) || DownloadUtils.isValidZipOrJar(dest);
         if (dest.isFile() && dest.length() > 0 && validZip && sha1 != null && Tools.compareSHA1(dest, sha1)) {
             Log.i(TAG, "Ya está: " + name);
-            return;
+            return name;
         }
         if (dest.isFile() && dest.length() > 0 && validZip && sha1 == null) {
             Log.i(TAG, "Ya está (sin hash): " + name);
-            return;
+            return name;
         }
         if (dest.exists()) dest.delete();
         DownloadUtils.ensureSha1(dest, sha1, () -> {
             DownloadUtils.downloadFile(url, dest);
             return null;
         });
+        return name;
     }
 
     private static String httpGet(String urlStr) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setRequestProperty("User-Agent", "Paraguacraft-Mobile");
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(15000);
-        try (Scanner s = new Scanner(conn.getInputStream(), StandardCharsets.UTF_8.name()).useDelimiter("\\A")) {
-            return s.hasNext() ? s.next() : "";
+        try {
+            conn.setRequestProperty("User-Agent", "Paraguacraft-Mobile");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new DownloadUtils.HttpStatusException(code, conn.getResponseMessage(), urlStr);
+            }
+            try (Scanner s = new Scanner(conn.getInputStream(), StandardCharsets.UTF_8.name()).useDelimiter("\\A")) {
+                return s.hasNext() ? s.next() : "";
+            }
+        } finally {
+            conn.disconnect();
         }
     }
 

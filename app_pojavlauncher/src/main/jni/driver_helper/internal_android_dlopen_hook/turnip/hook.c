@@ -35,8 +35,8 @@ __attribute__((visibility("default"), used)) void *android_dlopen_ext(const char
                 );
         turnipHandle = linker_ns_dlopen("libvulkan_freedreno.so", RTLD_LOCAL | RTLD_NOW, turnipNs);
         if(turnipHandle == NULL) {
-            printf("AdrenoSupp: Failed to load Turnip!\n%s\n", dlerror());
-            return NULL;
+            printf("AdrenoSupp: Failed to load Turnip, falling back to system Vulkan driver: %s\n", dlerror());
+            return private_dlopen_ext(filename, flags, extinfo, &android_dlopen_ext);
         }
     }
     return turnipHandle;

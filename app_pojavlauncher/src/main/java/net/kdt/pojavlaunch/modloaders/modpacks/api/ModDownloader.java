@@ -37,10 +37,25 @@ public class ModDownloader {
         this.mUseFileCount = useFileCount;
     }
 
+    private File safeTarget(String relativePath) throws IOException {
+        File dest = new File(mDestinationDirectory, relativePath);
+        String rootCanon = mDestinationDirectory.getCanonicalPath();
+        String destCanon = dest.getCanonicalPath();
+        if (!destCanon.equals(rootCanon) && !destCanon.startsWith(rootCanon + File.separator)) {
+            throw new IOException("Blocked path traversal entry: " + relativePath);
+        }
+        return dest;
+    }
+
     public void submitDownload(int fileSize, String relativePath, @Nullable String downloadHash, String... url) {
         if(mUseFileCount) mTotalSize += 1;
         else mTotalSize += fileSize;
-        mDownloadPool.execute(new DownloadTask(url, new File(mDestinationDirectory, relativePath), downloadHash));
+        try {
+            File target = safeTarget(relativePath);
+            mDownloadPool.execute(new DownloadTask(url, target, downloadHash));
+        } catch (IOException e) {
+            downloadFailed(e);
+        }
     }
 
     public void submitDownload(FileInfoProvider infoProvider) {
@@ -63,7 +78,11 @@ public class ModDownloader {
                 }
             }
         }catch (InterruptedException e) {
-            e.printStackTrace();
+            mDownloadPool.shutdownNow();
+            Thread.currentThread().interrupt();
+            InterruptedIOException ioe = new InterruptedIOException("Modpack download interrupted");
+            ioe.initCause(e);
+            throw ioe;
         }
     }
 
@@ -95,8 +114,8 @@ public class ModDownloader {
             try {
                 FileInfo fileInfo = mFileInfoProvider.getFileInfo();
                 if(fileInfo == null) return;
-                new DownloadTask(new String[]{fileInfo.url},
-                        new File(mDestinationDirectory, fileInfo.relativePath), fileInfo.sha1).run();
+                File target = safeTarget(fileInfo.relativePath);
+                new DownloadTask(new String[]{fileInfo.url}, target, fileInfo.sha1).run();
             }catch (IOException e) {
                 downloadFailed(e);
             }
@@ -118,47 +137,40 @@ public class ModDownloader {
 
         @Override
         public void run() {
-            for(String sourceUrl : mDownloadUrls) {
+            if (mTerminator.get()) return;
+            IOException lastErr = null;
+            for (String sourceUrl : mDownloadUrls) {
+                if (sourceUrl == null || sourceUrl.isEmpty()) continue;
+                if (mTerminator.get()) return;
                 try {
                     DownloadUtils.ensureSha1(mDestination, mSha1, (Callable<Void>) () -> {
-                        IOException exception = tryDownload(sourceUrl);
-                        if(exception != null) {
-                            throw exception;
+                        if (!mUseFileCount && last > 0) {
+                            mDownloadSize.addAndGet(-last);
+                            last = 0;
                         }
+                        DownloadUtils.downloadFileMonitored(sourceUrl, mDestination, getThreadLocalBuffer(), this);
                         return null;
                     });
-
-                }catch (IOException e) {
-                    downloadFailed(e);
-                }
-            }
-        }
-
-        private IOException tryDownload(String sourceUrl) throws InterruptedException {
-            IOException exception = null;
-            for (int i = 0; i < 5; i++) {
-                try {
-                    DownloadUtils.downloadFileMonitored(sourceUrl, mDestination, getThreadLocalBuffer(), this);
-                    if(mUseFileCount) mDownloadSize.addAndGet(1);
-                    return null;
+                    if (mUseFileCount) mDownloadSize.addAndGet(1);
+                    return; // Success — do not redownload from remaining mirrors!
                 } catch (InterruptedIOException e) {
-                    throw new InterruptedException();
+                    return;
                 } catch (IOException e) {
-                    e.printStackTrace();
-                    exception = e;
-                }
-                if(!mUseFileCount) {
-                    mDownloadSize.addAndGet(-last);
-                    last = 0;
+                    lastErr = e;
+                    if (!mUseFileCount && last > 0) {
+                        mDownloadSize.addAndGet(-last);
+                        last = 0;
+                    }
                 }
             }
-            return exception;
+            downloadFailed(lastErr != null ? lastErr : new IOException("No valid download URLs for " + mDestination.getName()));
         }
 
         @Override
         public void updateProgress(int curr, int max) {
             if(mUseFileCount) return;
-            mDownloadSize.addAndGet(curr - last);
+            int delta = Math.max(0, curr - last);
+            mDownloadSize.addAndGet(delta);
             last = curr;
         }
     }

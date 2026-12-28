@@ -29,13 +29,13 @@ public final class StoreDest {
         Activity act = activityOf(ctx);
         StoreInstall.pendingGameDir = null;
         StoreInstall.pendingWorldDir = null;
+        final String type = StoreInstall.pendingType;
         if (act == null) {
-            runInstall(ctx, detail, selectedVersion);
+            runInstall(ctx, detail, selectedVersion, type, null, null);
             return;
         }
-        String type = StoreInstall.pendingType;
         if ("modpack".equals(type)) {
-            runInstall(ctx, detail, selectedVersion);
+            runInstall(ctx, detail, selectedVersion, type, null, null);
             return;
         }
         String wantMc = mcOf(detail, selectedVersion);
@@ -54,18 +54,16 @@ public final class StoreDest {
                 .setTitle("¿En qué instancia instalar?")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
                     if (which >= shown.size()) {
-                        askLoaderThenCreate(act, ctx, detail, selectedVersion, wantMc);
+                        askLoaderThenCreate(act, ctx, detail, selectedVersion, wantMc, type);
                         return;
                     }
                     MinecraftProfile p = shown.get(which);
                     File dir = Tools.getGameDirPath(p);
                     if ("datapack".equals(type)) {
-                        pickWorld(act, ctx, detail, selectedVersion, p, dir);
+                        pickWorld(act, ctx, detail, selectedVersion, p, dir, type);
                     } else {
-                        StoreInstall.pendingGameDir = dir;
-                        StoreInstall.pendingWorldDir = null;
                         selectProfile(p);
-                        runInstall(ctx, detail, selectedVersion);
+                        runInstall(ctx, detail, selectedVersion, type, dir, null);
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -77,7 +75,7 @@ public final class StoreDest {
     }
 
     private static void pickWorld(Activity act, Context ctx, ModDetail detail, int ver,
-                                  MinecraftProfile p, File gameDir) {
+                                  MinecraftProfile p, File gameDir, String type) {
         File saves = new File(gameDir, "saves");
         File[] worlds = saves.listFiles(f -> f.isDirectory() && new File(f, "level.dat").isFile());
         List<String> labels = new ArrayList<>();
@@ -93,32 +91,29 @@ public final class StoreDest {
         new AlertDialog.Builder(act)
                 .setTitle("¿En qué mundo?")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    StoreInstall.pendingGameDir = gameDir;
-                    StoreInstall.pendingWorldDir = dirs.get(which);
+                    File chosenWorld = dirs.get(which);
                     selectProfile(p);
-                    runInstall(ctx, detail, ver);
+                    runInstall(ctx, detail, ver, type, gameDir, chosenWorld);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }
 
-    private static void askLoaderThenCreate(Activity act, Context ctx, ModDetail detail, int ver, String mc) {
+    private static void askLoaderThenCreate(Activity act, Context ctx, ModDetail detail, int ver, String mc, String type) {
         if (mc == null || mc.isEmpty()) {
             Toast.makeText(act, "Este archivo no trae versión de Minecraft.", Toast.LENGTH_LONG).show();
             return;
         }
-        String[] loaders = {"Vanilla (sin loader)", "Fabric", "Forge"};
+        String[] loaders = {"Fabric (recomendado para mods)", "Vanilla (sin loader)"};
         new AlertDialog.Builder(act)
                 .setTitle("Nueva instancia " + mc)
                 .setItems(loaders, (d, which) -> {
-                    String loader = which == 1 ? "fabric" : which == 2 ? "forge" : "vanilla";
+                    String loader = which == 0 ? "fabric" : "vanilla";
                     ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, 0, R.string.global_waiting);
                     PojavApplication.sExecutorService.execute(() -> {
                         try {
                             File dir = InstanceFactory.create(ctx, mc, loader);
-                            StoreInstall.pendingGameDir = dir;
-                            StoreInstall.pendingWorldDir = null;
-                            File dest = StoreInstall.installSingle(detail, ver);
+                            File dest = StoreInstall.installSingle(detail, ver, type, dir, null);
                             ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
                             String where = dest != null ? dest.getParentFile().getName() + "/" + dest.getName() : mc;
                             Tools.runOnUiThread(() -> Toast.makeText(ctx,
@@ -133,11 +128,12 @@ public final class StoreDest {
                 .show();
     }
 
-    static void runInstall(Context ctx, ModDetail detail, int selectedVersion) {
+    static void runInstall(Context ctx, ModDetail detail, int selectedVersion,
+                           String type, File gameDir, File worldDir) {
         ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, 0, R.string.global_waiting);
         PojavApplication.sExecutorService.execute(() -> {
             try {
-                File dest = StoreInstall.installSingle(detail, selectedVersion);
+                File dest = StoreInstall.installSingle(detail, selectedVersion, type, gameDir, worldDir);
                 ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
                 String where = dest != null ? dest.getParentFile().getName() + "/" + dest.getName() : "la instancia";
                 Tools.runOnUiThread(() -> Toast.makeText(ctx,
@@ -158,13 +154,19 @@ public final class StoreDest {
 
     static boolean versionMatches(String lastVersionId, String wantMc) {
         if (lastVersionId == null || wantMc == null) return false;
-        String id = lastVersionId.toLowerCase();
-        String want = wantMc.toLowerCase();
-        if (id.contains(want)) return true;
-        // 1.21 coincide con 1.21.11
+        String id = lastVersionId.toLowerCase(java.util.Locale.ROOT);
+        String want = wantMc.toLowerCase(java.util.Locale.ROOT).trim();
+        if (want.isEmpty()) return false;
+        // Boundary match so "1.20.1" does not falsely match "1.20.10"
+        String regex = "(^|[^0-9.])" + java.util.regex.Pattern.quote(want) + "($|[^0-9.])";
+        if (java.util.regex.Pattern.compile(regex).matcher(id).find()) return true;
         if (want.matches("1\\.\\d+") && id.contains(want + ".")) return true;
         String major = want.contains("-") ? want.substring(0, want.indexOf('-')) : want;
-        return !major.equals(want) && id.contains(major);
+        if (!major.equals(want)) {
+            String majRegex = "(^|[^0-9.])" + java.util.regex.Pattern.quote(major) + "($|[^0-9.])";
+            return java.util.regex.Pattern.compile(majRegex).matcher(id).find();
+        }
+        return false;
     }
 
     static List<MinecraftProfile> profiles() {

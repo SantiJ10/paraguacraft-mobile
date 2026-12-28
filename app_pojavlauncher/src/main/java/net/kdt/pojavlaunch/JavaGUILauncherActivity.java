@@ -334,7 +334,7 @@ public class JavaGUILauncherActivity extends BaseActivity implements View.OnTouc
                 }
             }
         }
-        int targetMajor = javaVersion <= 8 ? 8 : (javaVersion <= 17 ? 17 : 21);
+        int targetMajor = NewJREUtil.mapRequiredJavaMajor(javaVersion);
         String exactRuntime = MultiRTUtils.getExactJreName(targetMajor);
         if (exactRuntime == null && targetMajor == 17) {
             exactRuntime = MultiRTUtils.getExactJreName(21);
@@ -355,7 +355,26 @@ public class JavaGUILauncherActivity extends BaseActivity implements View.OnTouc
     }
 
     private boolean shouldPreferJava17ForInstaller(File modFile) {
-        if (modFile == null) return false;
+        if (modFile == null || !modFile.isFile()) return false;
+        // Inspect install_profile.json inside the JAR first so temp filenames ("mod-installer-temp") work accurately.
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(modFile)) {
+            java.util.zip.ZipEntry prof = zf.getEntry("install_profile.json");
+            if (prof != null) {
+                try (InputStream in = zf.getInputStream(prof)) {
+                    String raw = Tools.read(in);
+                    com.google.gson.JsonObject root = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+                    if (!root.has("spec")) return false; // Legacy Forge v1 (1.7-1.12.2) needs Java 8.
+                    String mc = root.has("minecraft") && root.get("minecraft").isJsonPrimitive()
+                            ? root.get("minecraft").getAsString() : "";
+                    for (int minor = 7; minor <= 16; minor++) {
+                        if (mc.equals("1." + minor) || mc.startsWith("1." + minor + ".")) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
         String name = modFile.getName().toLowerCase();
         if (!name.contains("forge") && !name.contains("installer")) return false;
         for (int minor = 7; minor <= 16; minor++) {

@@ -149,6 +149,8 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
                 private boolean isCalled = isAlreadyRunning;
                 @Override
                 public void surfaceCreated(@NonNull SurfaceHolder holder) {
+                    // Always grab the fresh Surface from holder so tab-out/recreation never feeds a dead Surface.
+                    mNativeSurface = holder.getSurface();
                     if(isCalled) {
                         JREUtils.setupBridgeWindow(mNativeSurface);
                         if (sdlEnabled) SDLSurface.setNativeSurface(mNativeSurface);
@@ -162,21 +164,12 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
 
                 @Override
                 public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int width, int height) {
-                    // Don't use the scaled resolution, SDL doesn't work like that, it'll render offscreen instead.
-                    // The first two args go unused, you can put any garbage in em.
                     if (sdlEnabled) SDLActivity.getSDLSurface().surfaceChanged(holder, format, Tools.currentDisplayMetrics.widthPixels, Tools.currentDisplayMetrics.heightPixels);
                     refreshSize();
                 }
 
                 @Override
                 public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
-                    /*
-                    Surface recreation in SurfaceView happens very often. When tabbing back in from
-                    out, when minimizing floating window, when turning into floating window, etc.
-                    Whenever the surface isn't in view, it is destroyed. When going into floating
-                    window, it appears to automatically release the associated ANativeWindow. This
-                    can cause a crash if not handled.
-                     */
                     if (sdlEnabled) SDLActivity.getSDLSurface().surfaceDestroyed(holder);
                 }
             });
@@ -190,36 +183,41 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
 
             textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 private boolean isCalled = isAlreadyRunning;
+                private boolean sdlConfigured = false;
                 @Override
                 public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
+                    Surface oldSurface = mNativeSurface;
                     mNativeSurface = new Surface(surface);
-                    setupSDL(getContext(), mNativeSurface, (ViewGroup) getParent());
+                    if (!sdlConfigured) {
+                        setupSDL(getContext(), mNativeSurface, (ViewGroup) getParent());
+                        sdlConfigured = true;
+                    }
                     if(isCalled) {
                         JREUtils.setupBridgeWindow(mNativeSurface);
                         if (sdlEnabled) SDLSurface.setNativeSurface(mNativeSurface);
+                        refreshSize(true);
+                        if (oldSurface != null && oldSurface != mNativeSurface) oldSurface.release();
                         return;
                     }
                     isCalled = true;
 
                     realStart(mNativeSurface);
+                    if (oldSurface != null && oldSurface != mNativeSurface) oldSurface.release();
                 }
 
                 @Override
                 public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
-                    // Don't use the scaled resolution, SDL doesn't work like that, it'll render offscreen instead.
-                    // The first two args go unused, you can put any garbage in em.
                     if (sdlEnabled) SDLActivity.getSDLSurface().surfaceChanged(null, 0, Tools.currentDisplayMetrics.widthPixels, Tools.currentDisplayMetrics.heightPixels);
                     refreshSize();
                 }
 
                 @Override
                 public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
-                    /*
-                    Surface recreation in TextureView can only really happen once, when turning
-                    into a floating window. Subsequent turns to floating window no longer trigger
-                    recreation. Tabbing out and in does not trigger recreation.
-                     */
                     if (sdlEnabled) SDLActivity.getSDLSurface().surfaceDestroyed(null);
+                    if (mNativeSurface != null) {
+                        mNativeSurface.release();
+                        mNativeSurface = null;
+                    }
                     return true;
                 }
 

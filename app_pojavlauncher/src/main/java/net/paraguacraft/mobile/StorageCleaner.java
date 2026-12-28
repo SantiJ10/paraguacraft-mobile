@@ -14,6 +14,7 @@ import java.util.Locale;
  */
 public final class StorageCleaner {
     private static final int MAX_DEPTH = 3;
+    private static final long MIN_AGE_MS = 10L * 60L * 1000L; // Never touch files modified in the last 10 minutes.
 
     private StorageCleaner() {}
 
@@ -26,41 +27,58 @@ public final class StorageCleaner {
         }
     }
 
+    private static boolean isSafeToDelete(File f, long cutoffMs) {
+        if (f == null || !f.isFile()) return false;
+        long modified = f.lastModified();
+        return modified <= 0L || modified < cutoffMs;
+    }
+
     public static Result scan() {
         Result r = new Result();
+        boolean tasksActive = net.kdt.pojavlaunch.progresskeeper.ProgressKeeper.getTaskCount() > 0;
+        long cutoff = System.currentTimeMillis() - MIN_AGE_MS;
         File home = new File(Tools.DIR_GAME_HOME);
         // Logs y crash-reports de cada instancia (incluye .minecraft)
-        collectGameDirs(home, 0, r);
-        // Caché del launcher: instaladores y descargas temporales
+        collectGameDirs(home, 0, r, cutoff);
+        if (tasksActive) {
+            return r; // Do not touch cache/part files while downloads or installs are active.
+        }
+        // Caché del launcher: instaladores y descargas temporales antiguas
         File cache = Tools.DIR_CACHE;
         if (cache != null && cache.isDirectory()) {
             File[] list = cache.listFiles();
             if (list != null) {
                 for (File f : list) {
-                    if (!f.isFile()) continue;
+                    if (!isSafeToDelete(f, cutoff)) continue;
                     String n = f.getName().toLowerCase(Locale.ROOT);
                     if (n.endsWith(".jar") || n.endsWith(".tar.xz") || n.endsWith(".zip")
-                            || n.endsWith(".part") || n.endsWith(".tmp") || n.endsWith(".log")) {
+                            || n.endsWith(".apk") || n.endsWith(".part") || n.endsWith(".tmp") || n.endsWith(".log")) {
                         add(r, f);
                     }
                 }
             }
         }
-        // Descargas a medias en librerías
-        collectPartFiles(new File(Tools.DIR_HOME_LIBRARY), 0, r);
+        // Descargas a medias huérfanas (>10 min) en librerías y versiones
+        collectPartFiles(new File(Tools.DIR_HOME_LIBRARY), 0, r, cutoff);
+        collectPartFiles(new File(Tools.DIR_HOME_VERSION), 0, r, cutoff);
         return r;
     }
 
     public static long clean(Result r) {
+        if (net.kdt.pojavlaunch.progresskeeper.ProgressKeeper.getTaskCount() > 0) {
+            return 0;
+        }
+        long cutoff = System.currentTimeMillis() - MIN_AGE_MS;
         long freed = 0;
         for (File f : r.files) {
+            if (!isSafeToDelete(f, cutoff)) continue;
             long len = f.length();
             if (f.delete()) freed += len;
         }
         return freed;
     }
 
-    private static void collectGameDirs(File dir, int depth, Result r) {
+    private static void collectGameDirs(File dir, int depth, Result r, long cutoff) {
         if (dir == null || !dir.isDirectory() || depth > MAX_DEPTH) return;
         File[] children = dir.listFiles();
         if (children == null) return;
@@ -72,18 +90,18 @@ public final class StorageCleaner {
                 if (logs != null) {
                     for (File l : logs) {
                         // Se conserva latest.log (la sesión actual) y debug.log
-                        if (l.isFile() && (l.getName().endsWith(".log.gz") || l.getName().matches(".*-\\d+\\.log"))) {
+                        if (isSafeToDelete(l, cutoff) && (l.getName().endsWith(".log.gz") || l.getName().matches(".*-\\d+\\.log"))) {
                             add(r, l);
                         }
                     }
                 }
             } else if ("crash-reports".equals(name)) {
                 File[] reports = c.listFiles();
-                if (reports != null) for (File f : reports) if (f.isFile()) add(r, f);
+                if (reports != null) for (File f : reports) if (isSafeToDelete(f, cutoff)) add(r, f);
             } else if (isProtected(name)) {
                 // no entrar a carpetas de contenido del jugador
             } else {
-                collectGameDirs(c, depth + 1, r);
+                collectGameDirs(c, depth + 1, r, cutoff);
             }
         }
     }
@@ -98,13 +116,13 @@ public final class StorageCleaner {
         }
     }
 
-    private static void collectPartFiles(File dir, int depth, Result r) {
+    private static void collectPartFiles(File dir, int depth, Result r, long cutoff) {
         if (dir == null || !dir.isDirectory() || depth > 12) return;
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File c : children) {
-            if (c.isDirectory()) collectPartFiles(c, depth + 1, r);
-            else if (c.getName().endsWith(".part")) add(r, c);
+            if (c.isDirectory()) collectPartFiles(c, depth + 1, r, cutoff);
+            else if (c.getName().endsWith(".part") && isSafeToDelete(c, cutoff)) add(r, c);
         }
     }
 

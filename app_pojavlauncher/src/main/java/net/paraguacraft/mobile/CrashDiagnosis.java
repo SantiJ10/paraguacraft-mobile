@@ -30,7 +30,8 @@ public final class CrashDiagnosis {
             {"BackendCreationException", "El renderizador no pudo iniciar los gráficos. Probá otro renderizador en Ajustes → Video."},
             {"GLFW error", "El renderizador no pudo crear la ventana. Probá otro renderizador en Ajustes → Video."},
             {"Failed to create window", "El renderizador no pudo crear la ventana. Probá otro renderizador en Ajustes → Video."},
-            {"sodium", "Sodium/Embeddium a veces no es compatible con el renderizador del celular. Probá desactivarlo o usar otro renderizador."},
+            {"me.jellysquid.mods.sodium.client.gl", "Sodium/Embeddium falló en el renderizador OpenGL del celular. Probá otro renderizador en Ajustes → Video."},
+            {"net.caffeinemc.mods.sodium.client.gl", "Sodium falló en el renderizador OpenGL del celular. Probá otro renderizador en Ajustes → Video."},
             {"UnknownHostException", "No hay conexión a internet o falló el DNS. Revisá la conexión y volvé a intentar."},
             {"No space left on device", "No queda espacio en el celular. Usá Ajustes → Varios → Liberar espacio."},
     };

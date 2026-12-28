@@ -16,8 +16,8 @@ public final class GameLoadOverlay {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static WeakReference<View> sRoot = new WeakReference<>(null);
     private static WeakReference<TextView> sStatus = new WeakReference<>(null);
-    private static int sFrames;
-    private static boolean sHidden;
+    private static volatile int sFrames;
+    private static volatile boolean sHidden;
     private static final Logger.eventLogListener LOG = GameLoadOverlay::onLog;
 
     private GameLoadOverlay() {}

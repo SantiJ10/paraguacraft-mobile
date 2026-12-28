@@ -179,18 +179,20 @@ public class MultiRTUtils {
             String javaVersion = Tools.extractUntilCharacter(content, JAVA_VERSION_STR, '"');
             String osArch = Tools.extractUntilCharacter(content, OS_ARCH_STR, '"');
             if(javaVersion != null && osArch != null) {
-                String[] javaVersionSplit = javaVersion.split("\\.");
+                String[] javaVersionSplit = javaVersion.split("[^0-9]+");
                 int javaVersionInt;
-                if (javaVersionSplit[0].equals("1")) {
+                if (javaVersionSplit.length >= 2 && javaVersionSplit[0].equals("1")) {
                     javaVersionInt = Integer.parseInt(javaVersionSplit[1]);
-                } else {
+                } else if (javaVersionSplit.length >= 1 && !javaVersionSplit[0].isEmpty()) {
                     javaVersionInt = Integer.parseInt(javaVersionSplit[0]);
+                } else {
+                    javaVersionInt = 0;
                 }
                 returnRuntime = new Runtime(name, javaVersion, osArch, javaVersionInt);
             }else{
                 returnRuntime =  new Runtime(name);
             }
-        }catch(IOException e) {
+        }catch(IOException | NumberFormatException e) {
             returnRuntime =  new Runtime(name);
         }
         sCache.put(name, returnRuntime);
@@ -254,9 +256,9 @@ public class MultiRTUtils {
             net.kdt.pojavlaunch.utils.FileUtils.ensureParentDirectory(destPath);
             if (tarEntry.isSymbolicLink()) {
                 try {
-                    // android.system.Os
-                    // Libcore one support all Android versions
-                    Os.symlink(tarEntry.getName(), tarEntry.getLinkName());
+                    if (destPath.exists()) destPath.delete();
+                    // Os.symlink(oldPath=target, newPath=linkLocation)
+                    Os.symlink(tarEntry.getLinkName(), destPath.getAbsolutePath());
                 } catch (Throwable e) {
                     Log.e("MultiRT", e.toString());
                 }

@@ -27,6 +27,11 @@ public final class StoreInstall {
     private StoreInstall() {}
 
     public static File installSingle(ModDetail detail, int selectedVersion) throws IOException {
+        return installSingle(detail, selectedVersion, pendingType, pendingGameDir, pendingWorldDir);
+    }
+
+    public static File installSingle(ModDetail detail, int selectedVersion,
+                                     String reqType, File reqGameDir, File reqWorldDir) throws IOException {
         if (detail.versionUrls == null || selectedVersion < 0 || selectedVersion >= detail.versionUrls.length) {
             throw new IOException("Sin URL de descarga");
         }
@@ -34,19 +39,26 @@ public final class StoreInstall {
         if (url == null || url.trim().isEmpty()) {
             throw new IOException("CurseForge no dio URL de descarga. Probá otra versión.");
         }
-        String type = pendingType;
+        String sha1 = (detail.versionHashes != null && selectedVersion < detail.versionHashes.length)
+                ? detail.versionHashes[selectedVersion] : null;
+        if (sha1 != null && sha1.trim().length() != 40) sha1 = null;
+
+        String type = reqType != null ? reqType : "mod";
         String name = filenameFor(detail, selectedVersion, url, type);
-        File gameDir = pendingGameDir != null ? pendingGameDir : OptimizedInstaller.activeGameDir();
+        File gameDir = reqGameDir != null ? reqGameDir : OptimizedInstaller.activeGameDir();
         File destDir;
-        if ("datapack".equals(type) && pendingWorldDir != null) {
-            destDir = new File(pendingWorldDir, "datapacks");
+        if ("datapack".equals(type) && reqWorldDir != null) {
+            destDir = new File(reqWorldDir, "datapacks");
         } else {
             destDir = new File(gameDir, contentDir(type, name));
         }
         //noinspection ResultOfMethodCallIgnored
         destDir.mkdirs();
         File dest = new File(destDir, name);
-        DownloadUtils.downloadFile(url, dest);
+        DownloadUtils.ensureSha1(dest, sha1, () -> {
+            DownloadUtils.downloadFile(url, dest);
+            return null;
+        });
         if ("world".equals(type) || "worlds".equals(type)) {
             File world = extractWorld(dest, destDir, slug(detail.title));
             repairSaves(gameDir);

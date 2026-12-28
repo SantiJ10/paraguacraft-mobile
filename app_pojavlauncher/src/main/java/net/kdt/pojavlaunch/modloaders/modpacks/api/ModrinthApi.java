@@ -105,7 +105,6 @@ public class ModrinthApi implements ModpackApi{
         fillInMissingModItemData(item);
         JsonArray response = mApiHandler.get(String.format("project/%s/version", item.id), JsonArray.class);
         if(response == null) return null;
-        System.out.println(response);
         String[] names = new String[response.size()];
         String[] ids = new String[response.size()];
         String[] mcNames = new String[response.size()];
@@ -131,12 +130,21 @@ public class ModrinthApi implements ModpackApi{
                 }
             } catch (Exception ignored) {}
 
-            mcNames[i] = version.get("game_versions").getAsJsonArray().get(0).getAsString();
-            urls[i] = version.get("files").getAsJsonArray().get(0).getAsJsonObject().get("url").getAsString();
-            // Assume there may not be hashes, in case the API changes
-            JsonObject hashesMap = version.getAsJsonArray("files").get(0).getAsJsonObject()
-                    .get("hashes").getAsJsonObject();
-            if(hashesMap == null || hashesMap.get("sha1") == null){
+            JsonArray gameVersions = version.getAsJsonArray("game_versions");
+            mcNames[i] = (gameVersions != null && gameVersions.size() > 0) ? gameVersions.get(0).getAsString() : "";
+            JsonArray files = version.getAsJsonArray("files");
+            JsonObject primaryFile = files.get(0).getAsJsonObject();
+            for (int f = 0; f < files.size(); f++) {
+                JsonObject cand = files.get(f).getAsJsonObject();
+                if (cand.has("primary") && !cand.get("primary").isJsonNull() && cand.get("primary").getAsBoolean()) {
+                    primaryFile = cand;
+                    break;
+                }
+            }
+            urls[i] = primaryFile.get("url").getAsString();
+            JsonObject hashesMap = primaryFile.has("hashes") && primaryFile.get("hashes").isJsonObject()
+                    ? primaryFile.getAsJsonObject("hashes") : null;
+            if(hashesMap == null || hashesMap.get("sha1") == null || hashesMap.get("sha1").isJsonNull()){
                 hashes[i] = null;
                 continue;
             }
@@ -205,7 +213,11 @@ public class ModrinthApi implements ModpackApi{
             
             ModDownloader modDownloader = new ModDownloader(instanceDestination);
             for(ModrinthIndex.ModrinthIndexFile indexFile : modrinthIndex.files) {
-                modDownloader.submitDownload(indexFile.fileSize, indexFile.path, indexFile.hashes.sha1, indexFile.downloads);
+                if (indexFile.env != null && "unsupported".equalsIgnoreCase(indexFile.env.client)) {
+                    continue; // Skip server-only mods on Android client.
+                }
+                String sha1 = indexFile.hashes != null ? indexFile.hashes.sha1 : null;
+                modDownloader.submitDownload(indexFile.fileSize, indexFile.path, sha1, indexFile.downloads);
             }
             modDownloader.awaitFinish(new DownloaderProgressWrapper(R.string.modpack_download_downloading_mods, ProgressLayout.INSTALL_MODPACK));
             ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, 0, R.string.modpack_download_applying_overrides, 1, 2);

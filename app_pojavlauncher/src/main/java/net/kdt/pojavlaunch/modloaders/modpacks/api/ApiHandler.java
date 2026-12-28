@@ -56,19 +56,43 @@ public class ApiHandler {
         return getRaw(null, url);
     }
 
+    private static final int CONNECT_TIMEOUT_MS = 15000;
+    private static final int READ_TIMEOUT_MS = 30000;
+
     public static String getRaw(Map<String, String> headers, String url) {
-        Log.d("ApiHandler", url);
-        try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            addHeaders(conn, headers);
-            InputStream inputStream = conn.getInputStream();
-            String data = Tools.read(inputStream);
-            Log.d(ApiHandler.class.toString(), data);
-            inputStream.close();
-            conn.disconnect();
-            return data;
-        } catch (IOException e) {
-            e.printStackTrace();
+        Log.d("ApiHandler", "GET " + url);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                addHeaders(conn, headers);
+                int code = conn.getResponseCode();
+                if (code == 429 && attempt == 0) {
+                    long delay = 1500L;
+                    String ra = conn.getHeaderField("Retry-After");
+                    if (ra != null) {
+                        try { delay = Math.min(10000L, Math.max(500L, Long.parseLong(ra.trim()) * 1000L)); } catch (NumberFormatException ignored) {}
+                    }
+                    conn.disconnect();
+                    conn = null;
+                    try { Thread.sleep(delay); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    Log.w("ApiHandler", "GET " + url + " returned HTTP " + code);
+                    return null;
+                }
+                try (InputStream inputStream = conn.getInputStream()) {
+                    return Tools.read(inputStream);
+                }
+            } catch (IOException e) {
+                Log.w("ApiHandler", "GET failed for " + url + ": " + e.getMessage());
+                if (attempt == 1) return null;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
         }
         return null;
     }
@@ -78,27 +102,34 @@ public class ApiHandler {
     }
 
     public static String postRaw(Map<String, String> headers, String url, String body) {
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
             addHeaders(conn, headers);
             conn.setDoOutput(true);
 
-            OutputStream outputStream = conn.getOutputStream();
-            byte[] input = body.getBytes(StandardCharsets.UTF_8);
-            outputStream.write(input, 0, input.length);
-            outputStream.close();
+            try (OutputStream outputStream = conn.getOutputStream()) {
+                byte[] input = body.getBytes(StandardCharsets.UTF_8);
+                outputStream.write(input, 0, input.length);
+            }
 
-            InputStream inputStream = conn.getInputStream();
-            String data = Tools.read(inputStream);
-            inputStream.close();
-
-            conn.disconnect();
-            return data;
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                Log.w("ApiHandler", "POST " + url + " returned HTTP " + code);
+                return null;
+            }
+            try (InputStream inputStream = conn.getInputStream()) {
+                return Tools.read(inputStream);
+            }
         } catch (IOException e) {
-            e.printStackTrace();
+            Log.w("ApiHandler", "POST failed for " + url + ": " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
         }
         return null;
     }

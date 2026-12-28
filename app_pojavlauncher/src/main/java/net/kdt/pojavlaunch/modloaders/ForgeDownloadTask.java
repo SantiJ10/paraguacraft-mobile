@@ -77,7 +77,10 @@ public class ForgeDownloadTask implements Runnable, Tools.DownloaderFeedback {
             DownloadUtils.downloadFileMonitored(mDownloadUrl, destinationFile, buffer, this);
             prewarmForgeInstaller(destinationFile);
             mListener.onDownloadFinished(destinationFile);
-        }catch (FileNotFoundException e) {
+        } catch (DownloadUtils.HttpStatusException e) {
+            if (e.statusCode == 404) mListener.onDataNotAvailable();
+            else mListener.onDownloadError(e);
+        } catch (FileNotFoundException e) {
             mListener.onDataNotAvailable();
         } catch (IOException e) {
             mListener.onDownloadError(e);
@@ -238,15 +241,20 @@ public class ForgeDownloadTask implements Runnable, Tools.DownloaderFeedback {
             String path = null;
             String url = null;
             String sha1 = null;
+            boolean explicitEmptyUrl = false;
             if (obj.has("downloads") && obj.get("downloads").isJsonObject()) {
                 JsonObject dl = obj.getAsJsonObject("downloads");
                 if (dl.has("artifact") && dl.get("artifact").isJsonObject()) {
                     JsonObject art = dl.getAsJsonObject("artifact");
                     if (art.has("path")) path = art.get("path").getAsString();
-                    if (art.has("url")) url = art.get("url").getAsString();
+                    if (art.has("url")) {
+                        url = art.get("url").getAsString();
+                        if (url.isEmpty()) explicitEmptyUrl = true;
+                    }
                     if (art.has("sha1")) sha1 = art.get("sha1").getAsString();
                 }
             }
+            if (explicitEmptyUrl) continue; // Generated locally by Forge/NeoForge processors, not downloadable from Maven.
             if ((path == null || path.isEmpty()) && obj.has("name")) {
                 path = mavenCoordinateToPath(obj.get("name").getAsString());
             }

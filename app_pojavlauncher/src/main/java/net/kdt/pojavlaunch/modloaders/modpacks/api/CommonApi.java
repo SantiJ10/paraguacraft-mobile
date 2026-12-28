@@ -40,9 +40,12 @@ public class CommonApi implements ModpackApi {
     private final ModpackApi[] mModpackApis;
 
     public CommonApi(String curseforgeApiKey) {
-        mCurseforgeApi = new CurseforgeApi(curseforgeApiKey);
         mModrinthApi = new ModrinthApi();
-        mModpackApis = new ModpackApi[]{mModrinthApi, mCurseforgeApi};
+        boolean hasCfKey = curseforgeApiKey != null
+                && !curseforgeApiKey.trim().isEmpty()
+                && !"DUMMY".equalsIgnoreCase(curseforgeApiKey.trim());
+        mCurseforgeApi = hasCfKey ? new CurseforgeApi(curseforgeApiKey) : null;
+        mModpackApis = hasCfKey ? new ModpackApi[]{mModrinthApi, mCurseforgeApi} : new ModpackApi[]{mModrinthApi};
     }
 
     @Override
@@ -61,7 +64,7 @@ public class CommonApi implements ModpackApi {
             // and the previous result is null, it means that na error has occured on the previous
             // page. We lost contingency anyway, so don't bother requesting.
             if(previousPageResult != null && results[i] == null) continue;
-            futures[i] = PojavApplication.sExecutorService.submit(new ApiDownloadTask(i, searchFilters,
+            futures[i] = PojavApplication.sNetworkExecutor.submit(new ApiDownloadTask(i, searchFilters,
                     results[i]));
         }
 
@@ -133,6 +136,7 @@ public class CommonApi implements ModpackApi {
             case Constants.SOURCE_MODRINTH:
                 return mModrinthApi;
             case Constants.SOURCE_CURSEFORGE:
+                if (mCurseforgeApi == null) throw new UnsupportedOperationException("CurseForge API key not configured");
                 return mCurseforgeApi;
             default:
                 throw new UnsupportedOperationException("Unknown API source: " + apiSource);
