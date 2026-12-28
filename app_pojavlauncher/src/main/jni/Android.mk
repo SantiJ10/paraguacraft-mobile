@@ -1,5 +1,12 @@
 LOCAL_PATH := $(call my-dir)
 HERE_PATH := $(LOCAL_PATH)
+
+# Ensure 16 KB ELF LOAD segment alignment for Android 15/16 devices on 64-bit ABIs
+ifeq ($(TARGET_ARCH_ABI),$(filter $(TARGET_ARCH_ABI),arm64-v8a x86_64))
+PG_PAGE_ALIGN_LDFLAGS := -Wl,-z,max-page-size=16384
+else
+PG_PAGE_ALIGN_LDFLAGS :=
+endif
 # include $(HERE_PATH)/crash_dump/libbase/Android.mk
 # include $(HERE_PATH)/crash_dump/libbacktrace/Android.mk
 # include $(HERE_PATH)/crash_dump/debuggerd/Android.mk
@@ -20,6 +27,7 @@ include $(CLEAR_VARS)
 LOCAL_LDLIBS := -ldl -llog -landroid
 # -lGLESv2
 LOCAL_MODULE := pojavexec
+LOCAL_LDFLAGS += $(PG_PAGE_ALIGN_LDFLAGS)
 # LOCAL_CFLAGS += -DDEBUG
 # -DGLES_TEST
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
@@ -49,6 +57,7 @@ include $(BUILD_SHARED_LIBRARY)
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := exithook
+LOCAL_LDFLAGS += $(PG_PAGE_ALIGN_LDFLAGS)
 LOCAL_LDLIBS := -ldl -llog
 LOCAL_SHARED_LIBRARIES := bytehook pojavexec
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
@@ -68,12 +77,13 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
 LOCAL_SHARED_LIBRARIES := androidnsbypass
 LOCAL_SRC_FILES := \
 	driver_helper/internal_android_dlopen_hook/turnip/hook.c
-LOCAL_LDFLAGS := -z global # Used so symbol resolving prioritizes this over everything else
+LOCAL_LDFLAGS := -z global $(PG_PAGE_ALIGN_LDFLAGS) # Used so symbol resolving prioritizes this over everything else
 include $(BUILD_SHARED_LIBRARY)
 #endif
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := glxshim
+LOCAL_LDFLAGS += $(PG_PAGE_ALIGN_LDFLAGS)
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
 LOCAL_SHARED_LIBRARIES := pojavexec
 LOCAL_SRC_FILES := \
@@ -82,6 +92,7 @@ include $(BUILD_SHARED_LIBRARY)
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := pojavexec_awt
+LOCAL_LDFLAGS += $(PG_PAGE_ALIGN_LDFLAGS)
 LOCAL_SRC_FILES := \
     awt_bridge.c
 include $(BUILD_SHARED_LIBRARY)
@@ -101,6 +112,7 @@ include $(BUILD_SHARED_LIBRARY)
 LOCAL_PATH := $(HERE_PATH)/awt_xawt
 include $(CLEAR_VARS)
 LOCAL_MODULE := awt_xawt
+LOCAL_LDFLAGS += $(PG_PAGE_ALIGN_LDFLAGS)
 # LOCAL_CFLAGS += -DHEADLESS
 LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)
 LOCAL_SHARED_LIBRARIES := awt_headless
