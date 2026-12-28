@@ -7,20 +7,28 @@ import android.os.PowerManager;
 import android.util.Log;
 import android.widget.Toast;
 
+import net.kdt.pojavlaunch.Tools;
 import net.kdt.pojavlaunch.prefs.LauncherPreferences;
 import net.kdt.pojavlaunch.utils.MCOptionUtils;
+
+import org.json.JSONObject;
 
 import java.io.File;
 
 /**
- * Modo ahorro de batería / térmico: baja FPS, distancia de render y partículas antes de iniciar,
- * y avisa si el celular se calienta. Solo baja valores, nunca los sube.
+ * Modo ahorro de batería / térmico reversible: guarda los valores originales de options.txt
+ * en .pg_battery_backup.json antes de bajar FPS/distancia/partículas, y los restaura
+ * automáticamente cuando el jugador desactiva el modo ahorro.
  */
 public final class BatterySaver {
     public static final String PREF_ENABLED = "pgBatterySaver";
     public static final String PREF_FPS = "pgBatterySaverFps";
+    private static final String BACKUP_FILE = ".pg_battery_backup.json";
+    private static final String[] TRACKED_KEYS = {
+            "maxFps", "renderDistance", "simulationDistance", "enableVsync", "particles"
+    };
     private static final String TAG = "PgBatterySaver";
-    private static boolean sThermalRegistered = false;
+    private static Object sThermalListener = null;
 
     private BatterySaver() {}
 
@@ -43,13 +51,58 @@ public final class BatterySaver {
                 .putBoolean(PREF_ENABLED, enabled)
                 .putString(PREF_FPS, String.valueOf(fps))
                 .apply();
+        if (!enabled) {
+            try {
+                restoreIfBackedUp(OptimizedInstaller.activeGameDir());
+            } catch (Throwable ignored) {}
+        }
     }
 
-    /** Aplica los límites al options.txt de la instancia. Llamar antes de iniciar el juego. */
+    /** Restaura los valores originales de options.txt si fueron bajados por BatterySaver. */
+    public static boolean restoreIfBackedUp(File gameDir) {
+        if (gameDir == null) return false;
+        File backup = new File(gameDir, BACKUP_FILE);
+        if (!backup.isFile()) return false;
+        try {
+            JSONObject saved = new JSONObject(Tools.read(backup.getAbsolutePath()));
+            MCOptionUtils.load(gameDir.getAbsolutePath());
+            for (String key : TRACKED_KEYS) {
+                if (saved.has(key) && !saved.isNull(key)) {
+                    String val = saved.optString(key, null);
+                    if (val != null && !val.isEmpty()) {
+                        MCOptionUtils.set(key, val);
+                    }
+                }
+            }
+            MCOptionUtils.save();
+            //noinspection ResultOfMethodCallIgnored
+            backup.delete();
+            Log.i(TAG, "Opciones originales restauradas en " + gameDir.getName());
+            return true;
+        } catch (Throwable e) {
+            Log.w(TAG, "No se pudo restaurar backup de ahorro de batería", e);
+            return false;
+        }
+    }
+
+    /** Aplica los límites al options.txt de la instancia (o restaura si está desactivado). */
     public static void applyToGameDir(File gameDir) {
-        if (!isEnabled() || gameDir == null) return;
+        if (gameDir == null) return;
+        if (!isEnabled()) {
+            restoreIfBackedUp(gameDir);
+            return;
+        }
         try {
             MCOptionUtils.load(gameDir.getAbsolutePath());
+            File backup = new File(gameDir, BACKUP_FILE);
+            if (!backup.isFile()) {
+                JSONObject orig = new JSONObject();
+                for (String key : TRACKED_KEYS) {
+                    String cur = MCOptionUtils.get(key);
+                    if (cur != null) orig.put(key, cur);
+                }
+                Tools.write(backup.getAbsolutePath(), orig.toString());
+            }
             int cap = fpsCap();
             lowerTo("maxFps", cap, 260);
             lowerTo("renderDistance", 6, 12);
@@ -81,24 +134,37 @@ public final class BatterySaver {
 
     /** Avisa cuando el celular está caliente (Android 10+). */
     public static void watchThermal(Activity activity) {
-        if (!isEnabled() || sThermalRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        if (!isEnabled() || sThermalListener != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         try {
-            PowerManager pm = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
+            final Context appCtx = activity.getApplicationContext();
+            PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
             if (pm == null) return;
-            pm.addThermalStatusListener(activity.getMainExecutor(), status -> {
+            PowerManager.OnThermalStatusChangedListener listener = status -> {
                 if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
-                    Toast.makeText(activity,
+                    Toast.makeText(appCtx,
                             "El celular está muy caliente: bajá la distancia de render o hacé una pausa.",
                             Toast.LENGTH_LONG).show();
                 } else if (status == PowerManager.THERMAL_STATUS_MODERATE) {
-                    Toast.makeText(activity,
+                    Toast.makeText(appCtx,
                             "El celular se está calentando. Puede bajar el rendimiento.",
                             Toast.LENGTH_SHORT).show();
                 }
-            });
-            sThermalRegistered = true;
+            };
+            pm.addThermalStatusListener(appCtx.getMainExecutor(), listener);
+            sThermalListener = listener;
         } catch (Throwable e) {
             Log.w(TAG, "Thermal listener no disponible", e);
         }
+    }
+
+    public static void unwatchThermal(Context ctx) {
+        if (sThermalListener == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || ctx == null) return;
+        try {
+            PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                pm.removeThermalStatusListener((PowerManager.OnThermalStatusChangedListener) sThermalListener);
+            }
+        } catch (Throwable ignored) {}
+        sThermalListener = null;
     }
 }

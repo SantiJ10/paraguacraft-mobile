@@ -50,15 +50,28 @@ public final class Wallpaper {
     }
 
     public static void apply(Activity activity) {
-        if (activity == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         ImageView iv = activity.findViewById(R.id.pg_wallpaper);
         if (iv == null) return;
         if (isCustom(activity)) {
-            Bitmap bmp = decodeFile(customFile(activity), iv.getWidth(), iv.getHeight());
-            if (bmp != null) {
-                iv.setImageBitmap(bmp);
-                return;
-            }
+            final File file = customFile(activity);
+            final int reqW = iv.getWidth() > 0 ? iv.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
+            final int reqH = iv.getHeight() > 0 ? iv.getHeight() : activity.getResources().getDisplayMetrics().heightPixels;
+            net.kdt.pojavlaunch.PojavApplication.sExecutorService.execute(() -> {
+                Bitmap bmp = decodeFile(file, reqW, reqH);
+                net.kdt.pojavlaunch.Tools.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        if (bmp != null) bmp.recycle();
+                        return;
+                    }
+                    if (bmp != null) {
+                        iv.setImageBitmap(bmp);
+                    } else {
+                        iv.setImageResource(DRAWABLES[0]);
+                    }
+                });
+            });
+            return;
         }
         int i = index(activity);
         if (i == CUSTOM) i = 0;
@@ -73,21 +86,42 @@ public final class Wallpaper {
 
     public static boolean importPhoto(Context ctx, android.net.Uri uri) {
         if (uri == null) return false;
-        try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
-            if (in == null) return false;
-            Bitmap bmp = BitmapFactory.decodeStream(in);
+        try {
+            // Pass 1: read dimensions without allocating full 12-50MP ARGB_8888 bitmap in RAM.
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream inBounds = ctx.getContentResolver().openInputStream(uri)) {
+                if (inBounds == null) return false;
+                BitmapFactory.decodeStream(inBounds, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false;
+
+            int sample = 1;
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxSide / (sample * 2) >= 1920) sample *= 2;
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+                if (in == null) return false;
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
             if (bmp == null) return false;
-            File dest = customFile(ctx);
-            try (FileOutputStream out = new FileOutputStream(dest)) {
-                Bitmap scaled = scaleDown(bmp, 1920);
-                if (scaled != bmp) bmp.recycle();
-                scaled.compress(Bitmap.CompressFormat.JPEG, 88, out);
-                if (scaled != bmp) scaled.recycle();
+            Bitmap scaled = scaleDown(bmp, 1920);
+            if (scaled != bmp) bmp.recycle();
+            try {
+                File dest = customFile(ctx);
+                try (FileOutputStream out = new FileOutputStream(dest)) {
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                }
+            } finally {
+                scaled.recycle();
             }
             LauncherPreferences.DEFAULT_PREF.edit().putInt(PREF, CUSTOM).apply();
             if (ctx instanceof Activity) apply((Activity) ctx);
             return true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Toast.makeText(ctx, "Esa foto no se pudo usar.", Toast.LENGTH_LONG).show();
             return false;
         }

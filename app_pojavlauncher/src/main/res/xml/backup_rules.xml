@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="root" path="accounts" />
+    <exclude domain="root" path="app_webview" />
+    <exclude domain="sharedpref" path="pojav_profile.xml" />
+</full-backup-content>

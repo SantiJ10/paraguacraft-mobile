@@ -178,12 +178,15 @@ public final class DeviceProbe {
         return v;
     }
 
-    /** Pide a Android el modo de pantalla. Con FPS ilimitado usa el máximo del panel, no el 60 de batería. */
+    /** Pide a Android el modo de pantalla. Respeta Ahorro de batería (60 Hz) o máximo del panel en FPS ilimitado. */
     public static void applyToWindow(android.app.Activity act) {
         if (act == null) return;
         try {
-            boolean uncap = DeviceTier.uncapFps(act);
-            int want = uncap ? maxRefreshHz(act) : capture(act).refreshHz;
+            boolean battery = BatterySaver.isEnabled();
+            boolean uncap = !battery && DeviceTier.uncapFps(act);
+            int want = battery
+                    ? Math.max(60, Math.min(BatterySaver.fpsCap(), 60))
+                    : (uncap ? maxRefreshHz(act) : capture(act).refreshHz);
             android.view.Window w = act.getWindow();
             if (w == null) return;
             android.view.WindowManager.LayoutParams lp = w.getAttributes();
@@ -192,12 +195,20 @@ public final class DeviceProbe {
                 android.view.Display d = act.getWindowManager().getDefaultDisplay();
                 android.view.Display.Mode[] modes = d.getSupportedModes();
                 android.view.Display.Mode best = d.getMode();
+                int minW = (int) (best.getPhysicalWidth() * 0.9f);
                 if (uncap) {
                     float bestHz = -1f;
-                    int minW = (int) (best.getPhysicalWidth() * 0.9f);
                     for (android.view.Display.Mode m : modes) {
                         if (m.getPhysicalWidth() >= minW && m.getRefreshRate() > bestHz) {
                             bestHz = m.getRefreshRate();
+                            best = m;
+                        }
+                    }
+                } else if (battery) {
+                    float lowestHz = Float.MAX_VALUE;
+                    for (android.view.Display.Mode m : modes) {
+                        if (m.getPhysicalWidth() >= minW && m.getRefreshRate() >= 55f && m.getRefreshRate() < lowestHz) {
+                            lowestHz = m.getRefreshRate();
                             best = m;
                         }
                     }
@@ -205,13 +216,13 @@ public final class DeviceProbe {
                     float bestDelta = 999f;
                     for (android.view.Display.Mode m : modes) {
                         float delta = Math.abs(m.getRefreshRate() - want);
-                        if (delta < bestDelta && m.getPhysicalWidth() >= best.getPhysicalWidth() * 0.9f) {
+                        if (delta < bestDelta && m.getPhysicalWidth() >= minW) {
                             bestDelta = delta;
                             best = m;
                         }
                     }
                 }
-            lp.preferredDisplayModeId = best.getModeId();
+                lp.preferredDisplayModeId = best.getModeId();
             }
             w.setAttributes(lp);
             if (Build.VERSION.SDK_INT >= 30) {
@@ -242,10 +253,18 @@ public final class DeviceProbe {
                 + safe(model) + " " + safe(product) + " " + safe(Build.HARDWARE)
                 + " " + safe(Build.BOARD)).toLowerCase(Locale.US);
 
-        Matcher adreno = Pattern.compile("adreno[^0-9]{0,8}([0-9]{3,4})").matcher(r);
-        if (!adreno.find()) adreno = Pattern.compile("adreno[^0-9]{0,8}([0-9]{3,4})").matcher(blob);
-        if (adreno.find()) {
+        Pattern adrenoPattern = Pattern.compile("adreno[^0-9]{0,8}([0-9]{3,4})");
+        Matcher adreno = adrenoPattern.matcher(r);
+        boolean adrenoFound = adreno.find();
+        if (!adrenoFound) {
+            adreno = adrenoPattern.matcher(blob);
+            adrenoFound = adreno.find();
+        }
+        if (adrenoFound) {
             int n = parseInt(adreno.group(1), 0);
+            // Adreno 702 / 710 are entry/mid GPUs despite 7xx numbering.
+            if (n == 702) return GpuClass.WEAK;
+            if (n == 710) return GpuClass.MID;
             if (n >= 660) return GpuClass.STRONG;
             if (n >= 630) return GpuClass.MID;
             return GpuClass.WEAK;
@@ -254,11 +273,20 @@ public final class DeviceProbe {
         if (r.contains("immortalis") || blob.contains("immortalis")) return GpuClass.STRONG;
         if (r.contains("xclipse") || blob.contains("xclipse")) return GpuClass.STRONG;
 
-        Matcher mali = Pattern.compile("mali-?g([0-9]{2,3})").matcher(r);
-        if (!mali.find()) mali = Pattern.compile("mali-?g([0-9]{2,3})").matcher(blob);
-        if (mali.find()) {
+        if (r.contains("mali-t") || blob.contains("mali-t") || r.contains("mali-4")) {
+            return GpuClass.WEAK;
+        }
+
+        Pattern maliPattern = Pattern.compile("mali-?g([0-9]{2,3})");
+        Matcher mali = maliPattern.matcher(r);
+        boolean maliFound = mali.find();
+        if (!maliFound) {
+            mali = maliPattern.matcher(blob);
+            maliFound = mali.find();
+        }
+        if (maliFound) {
             int n = parseInt(mali.group(1), 0);
-            if (n >= 700) return GpuClass.STRONG;
+            if (n >= 700 || (n >= 77 && n < 100)) return GpuClass.STRONG;
             if (n >= 310 && n <= 510) return GpuClass.MID;
             if (n >= 610 && n < 700) return GpuClass.MID;
             if (n >= 68) return GpuClass.MID;

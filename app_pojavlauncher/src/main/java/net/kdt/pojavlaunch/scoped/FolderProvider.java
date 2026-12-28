@@ -283,7 +283,17 @@ public class FolderProvider extends DocumentsProvider {
      * Get the file given a document id (the reverse of {@link #getDocIdForFile(File)}).
      */
     private static File getFileForDocId(String docId) throws FileNotFoundException {
+        if (docId == null || docId.isEmpty()) throw new FileNotFoundException("Empty document ID");
         final File f = new File(docId);
+        try {
+            String baseCanon = new File(Tools.DIR_GAME_HOME).getCanonicalPath();
+            String fileCanon = f.getCanonicalPath();
+            if (!fileCanon.equals(baseCanon) && !fileCanon.startsWith(baseCanon + File.separator)) {
+                throw new FileNotFoundException("Access denied outside game directory");
+            }
+        } catch (IOException e) {
+            throw new FileNotFoundException("Invalid document path");
+        }
         if (!f.exists()) throw new FileNotFoundException(f.getAbsolutePath() + " not found");
         return f;
     }

@@ -33,31 +33,37 @@ public class LocalLoginFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         mUsernameEditText = view.findViewById(R.id.login_edit_email);
         view.findViewById(R.id.login_button).setOnClickListener(v -> {
-            if(!checkEditText()) {
+            String trimmed = mUsernameEditText.getText().toString().trim();
+            if(!checkEditText(trimmed)) {
                 Context context = v.getContext();
                 Tools.dialog(context, context.getString(R.string.local_login_bad_username_title), context.getString(R.string.local_login_bad_username_text));
                 return;
             }
 
             ExtraCore.setValue(ExtraConstants.MOJANG_LOGIN_TODO, new String[]{
-                    mUsernameEditText.getText().toString(), "" });
+                    trimmed, "" });
 
-            Tools.swapFragment(requireActivity(), MainMenuFragment.class, MainMenuFragment.TAG, null);
+            Tools.backToMainMenu(requireActivity());
         });
     }
 
 
-    /** @return Whether the mail (and password) text are eligible to make an auth request  */
-    private boolean checkEditText(){
-
-        String text = mUsernameEditText.getText().toString();
-
+    /** @return Whether the username is eligible to create a local account */
+    private boolean checkEditText(String text){
         Matcher matcher = mUsernameValidationPattern.matcher(text);
-        return !(text.isEmpty()
-                || text.length() < 3
-                || text.length() > 16
-                || !matcher.find()
-                || new File(Tools.DIR_ACCOUNT_NEW + "/" + text + ".json").exists()
-        );
+        if (text.isEmpty() || text.length() < 3 || text.length() > 16 || !matcher.find()) {
+            return false;
+        }
+        File dir = new File(Tools.DIR_ACCOUNT_NEW);
+        String[] existing = dir.list();
+        if (existing != null) {
+            String want = (text + ".json").toLowerCase(java.util.Locale.ROOT);
+            for (String f : existing) {
+                if (f != null && f.toLowerCase(java.util.Locale.ROOT).equals(want)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 }

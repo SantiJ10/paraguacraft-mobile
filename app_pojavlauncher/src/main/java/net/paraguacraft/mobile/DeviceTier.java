@@ -112,7 +112,11 @@ public final class DeviceTier {
                 want = p.ramTotalMb >= 5632 ? 1408 : (p.ramTotalMb >= 4096 ? 1280 : 1024);
                 break;
         }
-        return Math.min(want, max);
+        int chosen = Math.min(want, max);
+        if (net.kdt.pojavlaunch.Architecture.is32BitsDevice()) {
+            chosen = Math.min(chosen, 696);
+        }
+        return chosen;
     }
 
     /**
@@ -288,6 +292,50 @@ public final class DeviceTier {
         p.pojavRendererName = shouldUseGl4es(p.lastVersionId)
                 ? "opengles2"
                 : renderer(null, tier);
+    }
+
+    public static final String PRESET_MAX_FPS = "max_fps";
+    public static final String PRESET_BALANCED = "balanced";
+    public static final String PRESET_BATTERY = "battery";
+
+    public static String currentPerformancePreset(Context ctx) {
+        if (BatterySaver.isEnabled()) return PRESET_BATTERY;
+        if (uncapFps(ctx)) return PRESET_MAX_FPS;
+        return PRESET_BALANCED;
+    }
+
+    public static String performancePresetLabel(String preset) {
+        if (PRESET_MAX_FPS.equals(preset)) return "Máximos FPS";
+        if (PRESET_BATTERY.equals(preset)) return "Ahorro de batería";
+        return "Equilibrado";
+    }
+
+    /** Aplica un perfil rápido de rendimiento sin sobrescribir destructivamente la RAM del usuario. */
+    public static void applyPerformancePreset(Context ctx, String preset) {
+        if (PRESET_BATTERY.equals(preset)) {
+            setUncapFps(ctx, false);
+            int cap = BatterySaver.fpsCap();
+            BatterySaver.setConfig(true, cap > 60 ? 45 : cap);
+        } else if (PRESET_MAX_FPS.equals(preset)) {
+            BatterySaver.setConfig(false, BatterySaver.fpsCap());
+            setUncapFps(ctx, true);
+        } else {
+            BatterySaver.setConfig(false, BatterySaver.fpsCap());
+            setUncapFps(ctx, false);
+        }
+        try {
+            String id = LauncherPreferences.DEFAULT_PREF.getString(LauncherPreferences.PREF_KEY_CURRENT_PROFILE, null);
+            LauncherProfiles.load();
+            MinecraftProfile p = (id != null && LauncherProfiles.mainProfileJson != null)
+                    ? LauncherProfiles.mainProfileJson.profiles.get(id) : null;
+            if (p != null && p.name != null && p.name.startsWith("Optimized ")) {
+                String mc = p.name.substring("Optimized ".length()).replace("Forge", "").replace("Fabric", "").trim();
+                OptimizedInstaller.applyFpsOnly(ctx, Tools.getGameDirPath(p), mc, current(ctx));
+            }
+        } catch (Throwable ignored) {}
+        if (ctx instanceof android.app.Activity) {
+            DeviceProbe.applyToWindow((android.app.Activity) ctx);
+        }
     }
 
     public static void setTier(Context ctx, String tier) {

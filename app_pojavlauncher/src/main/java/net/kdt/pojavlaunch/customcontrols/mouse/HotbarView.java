@@ -82,6 +82,11 @@ public class HotbarView extends View implements MCOptionUtils.MCOptionListener, 
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         CallbackBridge.removeGrabListener(mGrabListener);
+        MCOptionUtils.removeMCOptionListener(this);
+        if (mParentView != null) {
+            mParentView.removeOnLayoutChangeListener(this);
+            mParentView = null;
+        }
     }
 
     private void repositionView() {

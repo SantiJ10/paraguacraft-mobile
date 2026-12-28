@@ -165,8 +165,9 @@ public class HorizonFragment extends Fragment {
                     "Necesario para usar Horizon y verificar propiedad legítima de Minecraft.",
                     false,
                     v -> {
-                        ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
                         Tools.backToMainMenu(requireActivity());
+                        requireActivity().getSupportFragmentManager().executePendingTransactions();
+                        ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
                     }));
         }
 
@@ -278,8 +279,9 @@ public class HorizonFragment extends Fragment {
                 .setTitle("Cuenta oficial requerida")
                 .setMessage("Horizon verifica la propiedad legítima de Minecraft: Java Edition con tu cuenta de Microsoft antes de descargar recursos o iniciar el motor.\n\nIniciá sesión con tu cuenta oficial desde el selector de cuentas.")
                 .setPositiveButton("Iniciar sesión", (d, w) -> {
-                    ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
                     Tools.backToMainMenu(requireActivity());
+                    requireActivity().getSupportFragmentManager().executePendingTransactions();
+                    ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
                 })
                 .setNegativeButton("Cerrar", null)
                 .show();

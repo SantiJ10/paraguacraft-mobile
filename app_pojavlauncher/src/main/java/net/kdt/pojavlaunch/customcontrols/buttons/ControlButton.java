@@ -122,9 +122,9 @@ public class ControlButton extends TextView implements ControlInterface {
                     if(gameSurface != null) gameSurface.dispatchTouchEvent(event);
                 }
 
-                //If out of bounds
-                if(event.getX() < getControlView().getLeft() || event.getX() > getControlView().getRight() ||
-                        event.getY() < getControlView().getTop()  || event.getY() > getControlView().getBottom()){
+                //If out of bounds (MotionEvent coords are view-local: 0..width, 0..height)
+                if(event.getX() < 0 || event.getX() > getWidth() ||
+                        event.getY() < 0 || event.getY() > getHeight()){
                     if(getProperties().isSwipeable && !mIsPointerOutOfBounds){
                         //Remove keys
                         if(!triggerToggle()) {
@@ -197,7 +197,6 @@ public class ControlButton extends TextView implements ControlInterface {
                 sendKeyPress(keycode, EfficientAndroidLWJGLKeycode.getLwjglChar(keycode), CallbackBridge.getCurrentMods(), isDown);
                 CallbackBridge.setModifiers(keycode, isDown);
             }else{
-                Log.i("punjabilauncher", "sendSpecialKey("+keycode+","+isDown+")");
                 sendSpecialKey(keycode, isDown);
             }
         }
@@ -238,7 +237,7 @@ public class ControlButton extends TextView implements ControlInterface {
                 break;
 
             case ControlData.SPECIALBTN_MENU:
-                mControlLayout.notifyAppMenu();
+                if (isDown) mControlLayout.notifyAppMenu();
                 break;
 
             case ControlData.SPECIALBTN_MOUSEBCK:

@@ -95,8 +95,9 @@ public class ControlLayout extends FrameLayout {
 			mLayout = null;
 		}
 
-		System.gc();
 		mapTable.clear();
+		mLastAppliedVisible = null;
+		mLastAppliedGrabbing = null;
 
 		// Cleanup buttons only when input layout is null
 		if (controlLayout == null) return;
@@ -223,10 +224,6 @@ public class ControlLayout extends FrameLayout {
 		for(ControlInterface button : getButtonChildren()){
 			removeView(button.getControlView());
 		}
-
-		System.gc();
-		//i wanna be sure that all the removed Views will be removed after a reload
-		//because if frames will slowly go down after many control changes it will be warm and bad
 	}
 
 	public void saveLayout(String path) throws Exception {
@@ -247,12 +244,22 @@ public class ControlLayout extends FrameLayout {
 		return mLayout;
 	}
 
+	private Boolean mLastAppliedVisible = null;
+	private Boolean mLastAppliedGrabbing = null;
+
 	public void setControlVisible(boolean isVisible) {
 		if (mModifiable) return; // Not using on custom controls activity
 
+		boolean grabbing = isGrabbing();
+		if (mLastAppliedVisible != null && mLastAppliedVisible == isVisible
+				&& mLastAppliedGrabbing != null && mLastAppliedGrabbing == grabbing) {
+			return;
+		}
 		mControlVisible = isVisible;
+		mLastAppliedVisible = isVisible;
+		mLastAppliedGrabbing = grabbing;
 		for(ControlInterface button : getButtonChildren()){
-			button.setVisible(((button.getProperties().displayInGame && isGrabbing()) || (button.getProperties().displayInMenu && !isGrabbing())) && isVisible);
+			button.setVisible(((button.getProperties().displayInGame && grabbing) || (button.getProperties().displayInMenu && !grabbing)) && isVisible);
 		}
 	}
 
@@ -261,6 +268,8 @@ public class ControlLayout extends FrameLayout {
 			removeEditWindow();
 		}
 		mModifiable = isModifiable;
+		mLastAppliedVisible = null;
+		mLastAppliedGrabbing = null;
 		if(isModifiable){
 			// In edit mode, all controls have to be shown
 			for(ControlInterface button : getButtonChildren()){
@@ -368,7 +377,6 @@ public class ControlLayout extends FrameLayout {
 
 		//Optimization pass to avoid looking at all children again
 		if (lastControlButton != null) {
-			System.out.println("last control button check" + ev.getX() + "-" + ev.getY() + "-" + lastControlButton.getControlView().getX() + "-" + lastControlButton.getControlView().getY());
 			if (ev.getX() > lastControlButton.getControlView().getX()
 					&& ev.getX() < lastControlButton.getControlView().getX() + lastControlButton.getControlView().getWidth()
 					&& ev.getY() > lastControlButton.getControlView().getY()

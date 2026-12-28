@@ -72,8 +72,9 @@ public class SearchModFragment extends Fragment implements ModItemAdapter.Search
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         Bundle args = getArguments();
         if (args != null && args.getBoolean("paraguacraft_store", false)) {
-            mSearchFilters.isModpack = false;
-            mSearchFilters.projectType = args.getString("type", "mod");
+            String type = args.getString("type", "mod");
+            mSearchFilters.projectType = type;
+            mSearchFilters.isModpack = "modpack".equals(type);
             mInstanceMc = args.getString("instance_mc");
             mInstanceLoader = args.getString("instance_loader");
             net.paraguacraft.mobile.StoreInstall.pendingType = mSearchFilters.projectType;

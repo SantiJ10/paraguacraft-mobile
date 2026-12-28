@@ -92,6 +92,16 @@ public class GamepadMapperFragment extends Fragment implements
     }
 
     @Override
+    public void onDestroyView() {
+        mExitHandler.removeCallbacks(mExitRunnable);
+        if (mGamepad != null) {
+            mGamepad.removeSelf();
+            mGamepad = null;
+        }
+        super.onDestroyView();
+    }
+
+    @Override
     public boolean onKey(View view, int i, KeyEvent keyEvent) {
         View mainView = getView();
         if(!Gamepad.isGamepadEvent(keyEvent) || mainView == null) return false;

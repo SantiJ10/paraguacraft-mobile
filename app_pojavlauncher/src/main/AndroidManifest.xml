@@ -30,6 +30,8 @@
     <application
         android:name=".PojavApplication"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:allowNativeHeapPointerTagging="false"
         android:appCategory="game"
         android:hasFragileUserData="true"
@@ -153,5 +155,9 @@
     </application>
     <queries>
         <package android:name="net.kdt.pojavlaunch.ffmpeg"/>
+        <package android:name="rs.horizon.client"/>
+        <package android:name="com.horizonrust.horizon"/>
+        <package android:name="org.horizon_rust.horizon"/>
+        <package android:name="io.github.horizon_rust.horizon"/>
     </queries>
 </manifest>

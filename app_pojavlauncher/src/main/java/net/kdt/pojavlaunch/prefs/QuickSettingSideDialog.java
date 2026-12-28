@@ -209,7 +209,7 @@ public abstract class QuickSettingSideDialog extends com.kdt.SideDialogView {
         boolean isGyroAvailable = Tools.deviceSupportsGyro(mDialogContent.getContext());
         if (!isGyroAvailable) {
             mGyroSwitch.setVisibility(View.GONE);
-            updateGestureVisibility(false);
+            updateGyroVisibility(false);
         }
     }
 
