@@ -26,6 +26,9 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentContainerView;
 import androidx.fragment.app.FragmentManager;
@@ -37,6 +40,7 @@ import net.kdt.pojavlaunch.contracts.OpenDocumentWithExtension;
 import net.kdt.pojavlaunch.extra.ExtraConstants;
 import net.kdt.pojavlaunch.extra.ExtraCore;
 import net.kdt.pojavlaunch.extra.ExtraListener;
+import net.kdt.pojavlaunch.fragments.GamepadMapperFragment;
 import net.kdt.pojavlaunch.fragments.MainMenuFragment;
 import net.kdt.pojavlaunch.fragments.MicrosoftLoginFragment;
 import net.kdt.pojavlaunch.fragments.SelectAuthFragment;
@@ -61,15 +65,18 @@ import net.kdt.pojavlaunch.utils.NotificationUtils;
 import net.kdt.pojavlaunch.value.launcherprofiles.LauncherProfiles;
 import net.kdt.pojavlaunch.value.launcherprofiles.MinecraftProfile;
 import net.paraguacraft.mobile.BrandPack;
+import net.paraguacraft.mobile.ControlHubFragment;
 import net.paraguacraft.mobile.ControlScheme;
 import net.paraguacraft.mobile.DeviceProbe;
 import net.paraguacraft.mobile.DeviceTier;
 import net.paraguacraft.mobile.MobileCompat;
 import net.paraguacraft.mobile.OptimizedInstaller;
+import net.paraguacraft.mobile.ParaguaSkinsFragment;
 import net.paraguacraft.mobile.SkinHelper;
 import net.paraguacraft.mobile.StoreInstall;
 import net.paraguacraft.mobile.UpdateCheck;
 import net.paraguacraft.mobile.Wallpaper;
+import net.paraguacraft.mobile.WorkspaceFragment;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -83,6 +90,8 @@ import java.util.Locale;
 public class LauncherActivity extends BaseActivity {
     public static final String SETTING_FRAGMENT_TAG = "SETTINGS_FRAGMENT";
     private boolean mIrisAttempted;
+    private String mLastIrisProfileKey;
+    private boolean mSkipPreLaunchRefresh;
 
     public final ActivityResultLauncher<Object> modInstallerLauncher =
             registerForActivityResult(new OpenDocumentWithExtension("jar"), (data)->{
@@ -162,8 +171,7 @@ public class LauncherActivity extends BaseActivity {
     /* Listener for the auth method selection screen */
     private final ExtraListener<Boolean> mSelectAuthMethod = (key, value) -> {
         Fragment fragment = getSupportFragmentManager().findFragmentById(mFragmentView.getId());
-        // Allow starting the add account only from the main menu, should it be moved to fragment itself ?
-        if(!(fragment instanceof MainMenuFragment)) return false;
+        if (fragment instanceof SelectAuthFragment) return false;
 
         Tools.swapFragment(this, SelectAuthFragment.class, SelectAuthFragment.TAG, null);
         return false;
@@ -200,14 +208,16 @@ public class LauncherActivity extends BaseActivity {
         DeviceTier.reconcile(this);
         DeviceProbe.applyToWindow(this);
         BrandPack.inject(this, prof);
-        SkinHelper.ensureForLaunch(this, Tools.getGameDirPath(prof));
         File gameDir = Tools.getGameDirPath(prof);
         try {
-            MobileCompat.sanitizeGameDir(gameDir);
             StoreInstall.repairSaves(gameDir);
             String mc = mcVersionOf(prof);
             if (!new File(gameDir, "options.txt").isFile()) {
                 OptimizedInstaller.applyFpsOnly(this, gameDir, mc, DeviceTier.current(this));
+            }
+            if (!selectedProfile.equals(mLastIrisProfileKey)) {
+                mLastIrisProfileKey = selectedProfile;
+                mIrisAttempted = false;
             }
             if (!mIrisAttempted && OptimizedInstaller.needsIris(gameDir)) {
                 mIrisAttempted = true;
@@ -233,11 +243,71 @@ public class LauncherActivity extends BaseActivity {
             } catch (Exception ignored) {}
         }
 
-        if(mAccountSpinner.getSelectedAccount() == null){
+        net.kdt.pojavlaunch.value.MinecraftAccount activeAcc = mAccountSpinner.getSelectedAccount();
+        if (activeAcc == null) {
             Toast.makeText(this, R.string.no_saved_accounts, Toast.LENGTH_LONG).show();
             ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
             return false;
         }
+
+        // Pre-launch automatic token refresh for expired Microsoft / Yggdrasil sessions.
+        if (!mSkipPreLaunchRefresh && isOnline(this) && !activeAcc.isLocal() && !activeAcc.isDemo()
+                && System.currentTimeMillis() >= activeAcc.expiresAt) {
+            if (activeAcc.isMicrosoft && activeAcc.msaRefreshToken != null && !"0".equals(activeAcc.msaRefreshToken)) {
+                Toast.makeText(this, "Renovando sesión de Microsoft…", Toast.LENGTH_SHORT).show();
+                new net.kdt.pojavlaunch.authenticator.microsoft.MicrosoftBackgroundLogin(
+                        true, activeAcc.msaRefreshToken, activeAcc.msClientId
+                ).performLogin(
+                        null,
+                        refreshed -> {
+                            mSkipPreLaunchRefresh = true;
+                            ExtraCore.setValue(ExtraConstants.MOJANG_LOGIN_TODO, new String[]{refreshed.username, "__PG_RELOAD__"});
+                            ExtraCore.setValue(ExtraConstants.LAUNCH_GAME, true);
+                        },
+                        err -> new androidx.appcompat.app.AlertDialog.Builder(this)
+                                .setTitle("No se pudo renovar la sesión")
+                                .setMessage("Microsoft no respondió o tu sesión venció (" + err.getMessage() + ").\n¿Querés iniciar igual en modo sin conexión o volver a iniciar sesión?")
+                                .setPositiveButton("Iniciar igual", (d, w) -> {
+                                    mSkipPreLaunchRefresh = true;
+                                    ExtraCore.setValue(ExtraConstants.LAUNCH_GAME, true);
+                                })
+                                .setNeutralButton("Re-iniciar sesión", (d, w) -> ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true))
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .show()
+                );
+                return false;
+            } else if (activeAcc.isYggdrasil()) {
+                Toast.makeText(this, "Validando cuenta Yggdrasil…", Toast.LENGTH_SHORT).show();
+                ProgressLayout.setProgress(ProgressLayout.AUTHENTICATE_MICROSOFT, 30);
+                PojavApplication.sNetworkExecutor.execute(() -> {
+                    try {
+                        net.paraguacraft.mobile.YggdrasilAuth.refreshIfNeeded(activeAcc);
+                        ProgressLayout.clearProgress(ProgressLayout.AUTHENTICATE_MICROSOFT);
+                        Tools.runOnUiThread(() -> {
+                            mSkipPreLaunchRefresh = true;
+                            ExtraCore.setValue(ExtraConstants.LAUNCH_GAME, true);
+                        });
+                    } catch (Exception err) {
+                        ProgressLayout.clearProgress(ProgressLayout.AUTHENTICATE_MICROSOFT);
+                        Tools.runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            new androidx.appcompat.app.AlertDialog.Builder(this)
+                                    .setTitle("Sesión Yggdrasil vencida")
+                                    .setMessage("No se pudo validar tu cuenta (" + err.getMessage() + ").")
+                                    .setPositiveButton("Iniciar igual", (d, w) -> {
+                                        mSkipPreLaunchRefresh = true;
+                                        ExtraCore.setValue(ExtraConstants.LAUNCH_GAME, true);
+                                    })
+                                    .setNeutralButton("Volver a iniciar sesión", (d, w) -> ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true))
+                                    .setNegativeButton(android.R.string.cancel, null)
+                                    .show();
+                        });
+                    }
+                });
+                return false;
+            }
+        }
+        mSkipPreLaunchRefresh = false;
 
         // Override whatever version is in use and replace it with lwjgl3ify if needed
         List<File> lwjgl3ifyJars = getMods("lwjgl3ify-3");
@@ -385,6 +455,8 @@ public class LauncherActivity extends BaseActivity {
         );
         getWindow().setBackgroundDrawable(null);
         bindViews();
+        applyEdgeToEdgeInsets();
+        setupPersistentHubHeader();
         Wallpaper.apply(this);
         ControlScheme.applyCurrent(this);
         checkNotificationPermission();
@@ -421,6 +493,101 @@ public class LauncherActivity extends BaseActivity {
         mProgressLayout.observe(ProgressLayout.DOWNLOAD_VERSION_LIST);
     }
 
+    private void applyEdgeToEdgeInsets() {
+        View root = findViewById(R.id.pg_launcher_root);
+        View header = findViewById(R.id.pg_launcher_header);
+        if (root == null || header == null) return;
+
+        final int hLeft = header.getPaddingLeft();
+        final int hTop = header.getPaddingTop();
+        final int hRight = header.getPaddingRight();
+        final int hBottom = header.getPaddingBottom();
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets safe = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            header.setPadding(
+                    hLeft + safe.left,
+                    hTop + safe.top,
+                    hRight + safe.right,
+                    hBottom
+            );
+            if (mFragmentView != null) {
+                mFragmentView.setPadding(safe.left, 0, safe.right, 0);
+            }
+            if (mProgressLayout != null) {
+                mProgressLayout.setPadding(safe.left, 0, safe.right, safe.bottom);
+            }
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    private void setupPersistentHubHeader() {
+        View logo = findViewById(R.id.pg_header_logo);
+        View title = findViewById(R.id.pg_header_title);
+        View.OnClickListener goHome = v -> {
+            if (getVisibleFragment("ROOT") == null) {
+                Tools.backToMainMenu(this);
+            }
+        };
+        if (logo != null) logo.setOnClickListener(goHome);
+        if (title != null) title.setOnClickListener(goHome);
+
+        View library = findViewById(R.id.pg_hub_library);
+        View controls = findViewById(R.id.pg_hub_controls);
+        View skins = findViewById(R.id.pg_hub_skins);
+        if (library != null) {
+            library.setOnClickListener(v -> {
+                if (getVisibleFragment(WorkspaceFragment.TAG) == null) {
+                    Tools.swapFragment(this, WorkspaceFragment.class, WorkspaceFragment.TAG, null);
+                }
+            });
+        }
+        if (controls != null) {
+            controls.setOnClickListener(v -> {
+                if (getVisibleFragment(ControlHubFragment.TAG) == null) {
+                    Tools.swapFragment(this, ControlHubFragment.class, ControlHubFragment.TAG, null);
+                }
+            });
+            controls.setOnLongClickListener(v -> {
+                if (getVisibleFragment(GamepadMapperFragment.TAG) == null) {
+                    Tools.swapFragment(this, GamepadMapperFragment.class, GamepadMapperFragment.TAG, null);
+                }
+                return true;
+            });
+        }
+        if (skins != null) {
+            skins.setOnClickListener(v -> {
+                if (getVisibleFragment(ParaguaSkinsFragment.TAG) == null) {
+                    Tools.swapFragment(this, ParaguaSkinsFragment.class, ParaguaSkinsFragment.TAG, null);
+                }
+            });
+        }
+
+        // Responsive collapse for narrow landscape phones
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        if (widthDp > 0 && widthDp < 680 && title != null) {
+            title.setVisibility(View.GONE);
+        }
+        if (widthDp > 0 && widthDp < 580) {
+            View cafecito = findViewById(R.id.pg_cafecito);
+            if (cafecito != null) cafecito.setVisibility(View.GONE);
+            if (mAccountSpinner != null && mAccountSpinner.getLayoutParams() != null) {
+                mAccountSpinner.getLayoutParams().width = Math.round(132 * getResources().getDisplayMetrics().density);
+                mAccountSpinner.requestLayout();
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        UpdateCheck.handleInstallerIntent(this, intent);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -443,16 +610,21 @@ public class LauncherActivity extends BaseActivity {
     }
 
     @Override
+    protected void onStop() {
+        getSupportFragmentManager().unregisterFragmentLifecycleCallbacks(mFragmentCallbackListener);
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         mProgressLayout.cleanUpObservers();
         ProgressKeeper.removeTaskCountListener(mProgressLayout);
         ProgressKeeper.removeTaskCountListener(mProgressServiceKeeper);
+        ProgressKeeper.removeTaskCountListener(mDoubleLaunchPreventionListener);
         ExtraCore.removeExtraListenerFromValue(ExtraConstants.BACK_PREFERENCE, mBackPreferenceListener);
         ExtraCore.removeExtraListenerFromValue(ExtraConstants.SELECT_AUTH_METHOD, mSelectAuthMethod);
         ExtraCore.removeExtraListenerFromValue(ExtraConstants.LAUNCH_GAME, mLaunchGameListener);
-
-        getSupportFragmentManager().unregisterFragmentLifecycleCallbacks(mFragmentCallbackListener);
     }
 
     /** Custom implementation to feel more natural when a backstack isn't present */

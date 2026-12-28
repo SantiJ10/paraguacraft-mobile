@@ -1,5 +1,6 @@
 package net.kdt.pojavlaunch.fragments;
 
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -25,12 +26,9 @@ import net.kdt.pojavlaunch.prefs.LauncherPreferences;
 import net.kdt.pojavlaunch.utils.DownloadUtils;
 import net.kdt.pojavlaunch.value.launcherprofiles.LauncherProfiles;
 import net.kdt.pojavlaunch.value.launcherprofiles.MinecraftProfile;
-import net.paraguacraft.mobile.ControlHubFragment;
 import net.paraguacraft.mobile.ControlScheme;
-import net.paraguacraft.mobile.ParaguaSkinsFragment;
 import net.paraguacraft.mobile.PgShell;
 import net.paraguacraft.mobile.Wallpaper;
-import net.paraguacraft.mobile.WorkspaceFragment;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +44,13 @@ public class MainMenuFragment extends Fragment {
 
     private mcVersionSpinner mVersionSpinner;
     private NewsAdapter mNewsAdapter;
+    private final SharedPreferences.OnSharedPreferenceChangeListener mProfileListener = (prefs, key) -> {
+        if (LauncherPreferences.PREF_KEY_CURRENT_PROFILE.equals(key)) {
+            Tools.runOnUiThread(() -> {
+                if (isAdded() && getView() != null) bindPlayLabel(getView());
+            });
+        }
+    };
 
     public MainMenuFragment(){
         super(R.layout.fragment_launcher);
@@ -54,22 +59,6 @@ public class MainMenuFragment extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         mVersionSpinner = view.findViewById(R.id.mc_version_spinner);
-
-        View library = requireActivity().findViewById(R.id.pg_hub_library);
-        View controls = requireActivity().findViewById(R.id.pg_hub_controls);
-        View skins = requireActivity().findViewById(R.id.pg_hub_skins);
-        if (library != null) library.setOnClickListener(v ->
-                Tools.swapFragment(requireActivity(), WorkspaceFragment.class, WorkspaceFragment.TAG, null));
-        if (controls != null) {
-            controls.setOnClickListener(v ->
-                    Tools.swapFragment(requireActivity(), ControlHubFragment.class, ControlHubFragment.TAG, null));
-            controls.setOnLongClickListener(v -> {
-                Tools.swapFragment(requireActivity(), GamepadMapperFragment.class, GamepadMapperFragment.TAG, null);
-                return true;
-            });
-        }
-        if (skins != null) skins.setOnClickListener(v ->
-                Tools.swapFragment(requireActivity(), ParaguaSkinsFragment.class, ParaguaSkinsFragment.TAG, null));
 
         view.findViewById(R.id.pg_versions_button).setOnClickListener(v -> {
             if (mVersionSpinner != null) mVersionSpinner.performClick();
@@ -175,20 +164,27 @@ public class MainMenuFragment extends Fragment {
     }
 
     @Override
+    public void onStart() {
+        super.onStart();
+        if (LauncherPreferences.DEFAULT_PREF != null) {
+            LauncherPreferences.DEFAULT_PREF.registerOnSharedPreferenceChangeListener(mProfileListener);
+        }
+    }
+
+    @Override
+    public void onStop() {
+        if (LauncherPreferences.DEFAULT_PREF != null) {
+            LauncherPreferences.DEFAULT_PREF.unregisterOnSharedPreferenceChangeListener(mProfileListener);
+        }
+        super.onStop();
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         if (mVersionSpinner != null) mVersionSpinner.reloadProfiles();
         if (getView() != null) bindPlayLabel(getView());
         Wallpaper.apply(requireActivity());
-        View hubs = requireActivity().findViewById(R.id.pg_hub_row);
-        if (hubs != null) hubs.setVisibility(View.VISIBLE);
-    }
-
-    @Override
-    public void onPause() {
-        View hubs = getActivity() != null ? getActivity().findViewById(R.id.pg_hub_row) : null;
-        if (hubs != null) hubs.setVisibility(View.GONE);
-        super.onPause();
     }
 
     private static final class NewsCard {

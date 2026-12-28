@@ -40,13 +40,27 @@ public final class ModMeta {
                 if (ic == null) ic = firstIcon(zip);
                 return new ModMeta(name, folder + (id.isEmpty() ? "" : " · " + id), ic);
             }
-            ZipEntry modsToml = zip.getEntry("META-INF/mods.toml");
+            ZipEntry quilt = zip.getEntry("quilt.mod.json");
+            if (quilt != null) {
+                JSONObject j = new JSONObject(read(zip, quilt));
+                JSONObject ql = j.optJSONObject("quilt_loader");
+                JSONObject md = ql != null ? ql.optJSONObject("metadata") : null;
+                String name = md != null ? md.optString("name", fallback) : fallback;
+                String id = ql != null ? ql.optString("id", "") : "";
+                String iconPath = md != null ? md.optString("icon", "") : "";
+                Bitmap ic = iconFromZip(zip, iconPath);
+                if (ic == null) ic = firstIcon(zip);
+                return new ModMeta(name, folder + (id.isEmpty() ? "" : " · " + id), ic);
+            }
+            ZipEntry modsToml = zip.getEntry("META-INF/neoforge.mods.toml");
+            if (modsToml == null) modsToml = zip.getEntry("META-INF/mods.toml");
             if (modsToml != null) {
                 String toml = read(zip, modsToml);
                 String name = findToml(toml, "displayName");
                 if (name == null) name = findToml(toml, "modId");
                 if (name == null) name = fallback;
-                Bitmap ic = iconFromZip(zip, "logo.png");
+                String logo = findToml(toml, "logoFile");
+                Bitmap ic = iconFromZip(zip, logo != null ? logo : "logo.png");
                 if (ic == null) ic = firstIcon(zip);
                 return new ModMeta(name, folder, ic);
             }
@@ -111,12 +125,22 @@ public final class ModMeta {
         try {
             ZipEntry e = zip.getEntry(entry);
             if (e == null) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
             try (InputStream in = zip.getInputStream(e)) {
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxSide / (sample * 2) >= 96) sample *= 2;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = sample;
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            try (InputStream in = zip.getInputStream(e)) {
                 return BitmapFactory.decodeStream(in, null, o);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return null;
         }
     }

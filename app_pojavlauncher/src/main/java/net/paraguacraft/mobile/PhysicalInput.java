@@ -61,14 +61,30 @@ public final class PhysicalInput {
         return gamepad || mouse || keyboard;
     }
 
+    public static final String PREF_AUTO_HIDE_TOUCH = "pg_auto_hide_touch_hid";
+
+    public static boolean isAutoHideEnabled() {
+        return net.kdt.pojavlaunch.prefs.LauncherPreferences.DEFAULT_PREF == null
+                || net.kdt.pojavlaunch.prefs.LauncherPreferences.DEFAULT_PREF.getBoolean(PREF_AUTO_HIDE_TOUCH, true);
+    }
+
+    public static void setAutoHideEnabled(boolean enabled) {
+        if (net.kdt.pojavlaunch.prefs.LauncherPreferences.DEFAULT_PREF != null) {
+            net.kdt.pojavlaunch.prefs.LauncherPreferences.DEFAULT_PREF.edit()
+                    .putBoolean(PREF_AUTO_HIDE_TOUCH, enabled)
+                    .apply();
+        }
+    }
+
     public static void applyTouchHud(ControlLayout layout, View drawerPull) {
-        boolean hide = hasExternalControls();
+        boolean hide = isAutoHideEnabled() && hasExternalControls();
         if (layout != null) {
             layout.setControlVisible(!hide);
         }
         if (drawerPull == null) return;
+        // Keep drawer pull accessible when touch buttons are hidden so the user can always open the in-game menu.
         if (hide) {
-            drawerPull.setVisibility(View.GONE);
+            drawerPull.setVisibility(View.VISIBLE);
         } else if (layout != null) {
             drawerPull.setVisibility(layout.hasMenuButton() ? View.GONE : View.VISIBLE);
         }

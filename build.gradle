@@ -1,8 +1,19 @@
 import java.security.MessageDigest
 
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10'
+    }
+}
+
 plugins{
     id 'com.android.application' version '9.3.1' apply false
     id 'com.android.library' version '9.3.1' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10' apply false
 }
 
 static void hashFileWithDigest(File fileToHash, MessageDigest digest){
@@ -30,6 +41,12 @@ static void writeVersionFile(File[] jarFileArray, File versionFile){
 }
 
 subprojects {subproject ->
+    if (subproject.name == "androidnsbypass") {
+        subproject.plugins.withId("com.android.library") {
+            subproject.android.ndkVersion = "27.3.13750724"
+        }
+        return
+    }
     if (subproject.name.contains("lwjgl")) return
     tasks.withType(Jar).configureEach {jar ->
         System.out.println("Subproject $subproject configuring jar task destination to app_pojavlauncher/src/main/assets/components/$subproject.name/")

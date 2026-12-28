@@ -1,5 +1,6 @@
 plugins {
     id 'com.android.application' version '9.3.1'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
 
 static def getDate() { return new Date().format('yyyyMMdd') }
@@ -132,11 +133,11 @@ android {
         applicationId "net.paraguacraft.mobile"
         minSdkVersion 21
         targetSdkVersion 34
-        versionCode 10000025
+        versionCode 10000027
         versionName getVersionName()
         multiDexEnabled true //important
-        buildConfigField "int", "PG_MOBILE_VERSION_CODE", "26"
-        buildConfigField "String", "PG_MOBILE_VERSION", "\"0.1.25\""
+        buildConfigField "int", "PG_MOBILE_VERSION_CODE", "27"
+        buildConfigField "String", "PG_MOBILE_VERSION", "\"0.2.0\""
         resValue 'string', 'curseforge_api_key', getCFApiKey()
         externalNativeBuild {
             ndkBuild {
@@ -180,6 +181,7 @@ android {
             resValue "string", "app_name", "Paraguacraft"
             resValue "string", "app_short_name", "Paraguacraft"
             resValue 'string', 'storageProviderAuthorities', 'net.paraguacraft.mobile.scoped.gamefolder'
+            resValue 'string', 'shareProviderAuthority', 'net.paraguacraft.mobile.scoped.controlfolder'
             resValue 'string', 'application_package', 'net.paraguacraft.mobile'
         }
         gplay {
@@ -198,8 +200,23 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        }
+    }
+
+    splits {
+        abi {
+            enable true
+            reset()
+            include "arm64-v8a", "armeabi-v7a", "x86_64"
+            universalApk true
+        }
     }
 
     bundle {
@@ -221,6 +238,7 @@ android {
     buildFeatures {
         prefab true
         buildConfig true
+        compose true
     }
 
     lint {
@@ -232,13 +250,9 @@ afterEvaluate {
     def componentJars = [
             ":forge_installer:jar",
             ":arc_dns_injector:jar",
-            ":jre_lwjgl3glfw:jar"
+            ":jre_lwjgl3glfw:jar",
+            ":MioLibPatcher:jar"
     ]
-    // Only rebuild MioLibPatcher.jar when our local Paraguacraft transformers are present;
-    // in CI, the upstream submodule lacks RenderPearl/FML/LaunchWrapper patches, so keep the committed JAR.
-    if (file("../MioLibPatcher/src/main/java/com/mio/libpatcher/transformer/RenderPearlTransformer.java").isFile()) {
-        componentJars.add(":MioLibPatcher:jar")
-    }
 
     tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEach { t ->
         t.dependsOn(componentJars)
@@ -257,10 +271,22 @@ dependencies {
     implementation 'androidx.preference:preference:1.2.0'
     //implementation 'androidx.core:core:1.7.0'
     implementation 'androidx.drawerlayout:drawerlayout:1.2.0'
-    implementation 'androidx.viewpager2:viewpager2:1.1.0-beta01'
-    implementation 'androidx.annotation:annotation:1.5.0'
+    implementation 'androidx.viewpager2:viewpager2:1.1.0'
+    implementation 'androidx.annotation:annotation:1.9.1'
 
     implementation "androidx.constraintlayout:constraintlayout:2.1.4"
+
+    // Kotlin + Jetpack Compose Material 3 (Paraguacraft Modern UI layer)
+    implementation platform('androidx.compose:compose-bom:2025.05.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'
 
     implementation 'com.github.duanhong169:checkerboarddrawable:1.0.2'
     implementation 'com.github.PojavLauncherTeam:portrait-sdp:ed33e89cbc'

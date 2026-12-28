@@ -150,16 +150,20 @@ public final class ControlScheme {
         return scale;
     }
 
-    public static int adjustScale(Context ctx, int delta) {
-        String concrete = resolveForVersion(current(), activeProfileVersion());
-        int cur = buttonScale(ctx, concrete);
-        int next = Math.max(55, Math.min(165, cur + delta));
+    public static int setScale(Context ctx, int scale) {
+        int next = Math.max(55, Math.min(165, scale));
         LauncherPreferences.DEFAULT_PREF.edit()
                 .putInt(PREF_CUSTOM_SCALE, next)
                 .putInt("buttonscale", next)
                 .commit();
         LauncherPreferences.PREF_BUTTONSIZE = next;
         return next;
+    }
+
+    public static int adjustScale(Context ctx, int delta) {
+        String concrete = resolveForVersion(current(), activeProfileVersion());
+        int cur = buttonScale(ctx, concrete);
+        return setScale(ctx, cur + delta);
     }
 
     public static int resetScale(Context ctx) {
