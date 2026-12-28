@@ -51,6 +51,10 @@ public class ContextExecutor {
             sActivity.clear();
     }
 
+    public static Application getApplication() {
+        return Tools.getWeakReference(sApplication);
+    }
+
     /**
      * Set the Application that will be used to execute tasks if the Activity won't be available.
      * @param application the application to use as the fallback
