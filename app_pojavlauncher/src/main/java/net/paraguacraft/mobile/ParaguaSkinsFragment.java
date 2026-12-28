@@ -46,7 +46,7 @@ public class ParaguaSkinsFragment extends Fragment {
     private LinearLayout mStore;
     private LinearLayout mCapes;
     private int mPage = 1;
-    private Bitmap mCurrentSkin;
+    private boolean mSlimVariant = false;
     private int mGen;
 
     public ParaguaSkinsFragment() {
@@ -103,9 +103,19 @@ public class ParaguaSkinsFragment extends Fragment {
 
         TextView sub = new TextView(requireContext());
         MinecraftAccount acc = SkinHelper.activeAccount(requireContext());
-        boolean premium = acc != null && !acc.isLocal() && !acc.isDemo();
-        sub.setText((premium ? "Cuenta premium · Mojang + LocalSkin" : "Cuenta offline · LocalSkin / Ely.by")
-                + " · " + SkinHelper.activeUsername(requireContext()));
+        boolean premium = acc != null && acc.isPremium();
+        boolean ygg = acc != null && acc.isYggdrasil();
+        String accountNote;
+        if (premium) {
+            accountNote = "Cuenta Premium · Sube directo a Mojang (Classic/Slim)";
+        } else if (ygg) {
+            accountNote = "Cuenta Yggdrasil (" + acc.yggdrasilServer + ") · Authlib-Injector";
+        } else if (SkinHelper.isActiveProfileModded()) {
+            accountNote = "Cuenta Offline · CustomSkinLoader se instala automáticamente al jugar";
+        } else {
+            accountNote = "Cuenta Offline · Perfil Vanilla: usá Optimized/Fabric/Forge para ver tu skin in-game";
+        }
+        sub.setText(accountNote + " · " + SkinHelper.activeUsername(requireContext()));
         sub.setTextColor(0xFFB8C4BC);
         sub.setPadding(0, (int) (4 * d), 0, (int) (12 * d));
         list.addView(sub);
@@ -141,6 +151,13 @@ public class ParaguaSkinsFragment extends Fragment {
         Button importSkin = action("Importar skin PNG");
         importSkin.setOnClickListener(v -> pick("image/png", true));
         side.addView(importSkin);
+        Button variantBtn = action("Modelo: Clásico (Steve)");
+        variantBtn.setOnClickListener(v -> {
+            mSlimVariant = !mSlimVariant;
+            variantBtn.setText(mSlimVariant ? "Modelo: Delgado (Alex / Slim)" : "Modelo: Clásico (Steve)");
+            if (mPreview != null) mPreview.setSlimOverride(mSlimVariant);
+        });
+        side.addView(variantBtn);
         Button importCape = action("Importar capa PNG");
         importCape.setOnClickListener(v -> pick("image/png", false));
         side.addView(importCape);
@@ -176,8 +193,14 @@ public class ParaguaSkinsFragment extends Fragment {
         LinearLayout nav = new LinearLayout(requireContext());
         Button prev = action("← Anterior");
         Button next = action("Siguiente →");
-        prev.setOnClickListener(v -> loadStore(q.getText().toString().trim(), Math.max(1, --mPage), false));
-        next.setOnClickListener(v -> loadStore(q.getText().toString().trim(), ++mPage, false));
+        prev.setOnClickListener(v -> {
+            mPage = Math.max(1, mPage - 1);
+            loadStore(q.getText().toString().trim(), mPage, false);
+        });
+        next.setOnClickListener(v -> {
+            mPage = mPage + 1;
+            loadStore(q.getText().toString().trim(), mPage, false);
+        });
         nav.addView(prev);
         nav.addView(next);
         list.addView(nav);
@@ -252,6 +275,7 @@ public class ParaguaSkinsFragment extends Fragment {
                     if (!cache.isFile()) DownloadUtils.downloadFile(url.replace("http://", "https://"), cache);
                     Bitmap raw = SkinHelper.decodePng(cache);
                     Bitmap front = SkinHelper.cropCapeFront(raw);
+                    if (raw != null && raw != front) raw.recycle();
                     onUi(() -> {
                         if (gen != mGen || front == null) return;
                         img.setImageBitmap(front);
@@ -274,21 +298,41 @@ public class ParaguaSkinsFragment extends Fragment {
         if (uri == null) return;
         Context ctx = getContext();
         if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String variant = mSlimVariant ? "slim" : "classic";
         PojavApplication.sExecutorService.execute(() -> {
-            try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+            File tmp = new File(Tools.DIR_CACHE, skin ? "pg_import_skin.png" : "pg_import_cape.png");
+            try (InputStream in = appCtx.getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IllegalStateException("No se pudo leer el PNG");
-                File dest = skin ? SkinHelper.globalSkin() : SkinHelper.globalCape();
-                dest.getParentFile().mkdirs();
-                try (FileOutputStream out = new FileOutputStream(dest)) {
+                if (tmp.getParentFile() != null) tmp.getParentFile().mkdirs();
+                long written = 0;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
                     byte[] buf = new byte[8192];
                     int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        written += n;
+                        if (written > 2L * 1024L * 1024L) {
+                            throw new IllegalStateException("Archivo demasiado grande (>2 MB). Elegí un PNG de skin.");
+                        }
+                        out.write(buf, 0, n);
+                    }
                 }
-                if (skin) SkinHelper.injectSkin(ctx, dest);
-                else SkinHelper.injectCape(ctx, dest);
+                SkinHelper.validateSkinPng(tmp, !skin);
+                MinecraftAccount acc = SkinHelper.activeAccount(appCtx);
+                if (skin) {
+                    if (acc != null && acc.isPremium()) {
+                        SkinHelper.uploadPremiumSkin(acc, tmp, variant);
+                    } else {
+                        SkinHelper.injectSkin(appCtx, tmp);
+                    }
+                } else {
+                    SkinHelper.injectCape(appCtx, tmp);
+                }
                 onUi(() -> {
                     refreshPreview();
-                    toast(skin ? "Skin aplicada" : "Capa aplicada");
+                    toast(skin
+                            ? (acc != null && acc.isPremium() ? "Skin subida a tu cuenta Mojang." : "Skin aplicada.")
+                            : "Capa aplicada.");
                 });
             } catch (Exception e) {
                 onUi(() -> toast(e.getMessage()));
@@ -305,27 +349,39 @@ public class ParaguaSkinsFragment extends Fragment {
     private void refreshPreview() {
         if (mPreview == null) return;
         Context ctx = getContext();
-        MinecraftAccount acc = ctx != null ? SkinHelper.activeAccount(ctx) : null;
-        boolean premium = acc != null && !acc.isLocal() && !acc.isDemo();
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final int gen = mGen;
+        MinecraftAccount acc = SkinHelper.activeAccount(appCtx);
+        boolean premium = acc != null && acc.isPremium();
         if (premium) {
-            PojavApplication.sExecutorService.execute(() -> {
+            PojavApplication.sNetworkExecutor.execute(() -> {
                 try {
+                    File local = SkinHelper.userSkinFile(acc.username);
+                    if (local.isFile() && local.lastModified() > System.currentTimeMillis() - 60_000L) {
+                        Bitmap fresh = SkinHelper.decodePng(local);
+                        if (fresh != null) {
+                            onUi(() -> { if (gen == mGen && mPreview != null) mPreview.setSkin(fresh); });
+                            return;
+                        }
+                    }
+                    String realUrl = SkinHelper.fetchPremiumSkinUrl(acc);
+                    if (realUrl == null || realUrl.isEmpty()) {
+                        realUrl = "https://minotar.net/skin/" + acc.username;
+                    }
                     File cache = new File(Tools.DIR_CACHE, "pg-skin-" + acc.username + ".png");
-                    DownloadUtils.downloadFile("https://minotar.net/skin/" + acc.username, cache);
+                    DownloadUtils.downloadFile(realUrl, cache);
                     Bitmap b = SkinHelper.decodePng(cache);
-                    onUi(() -> {
-                        mCurrentSkin = b;
-                        if (mPreview != null) mPreview.setSkin(b);
-                    });
+                    onUi(() -> { if (gen == mGen && mPreview != null) mPreview.setSkin(b); });
                 } catch (Exception ignored) {}
             });
             return;
         }
-        String nick = SkinHelper.activeUsername(ctx);
-        Bitmap bmp = SkinHelper.decodePng(SkinHelper.userSkinFile(nick));
-        if (bmp == null) bmp = SkinHelper.decodePng(SkinHelper.globalSkin());
-        mCurrentSkin = bmp;
-        mPreview.setSkin(bmp);
+        final String nick = SkinHelper.activeUsername(appCtx);
+        PojavApplication.sExecutorService.execute(() -> {
+            Bitmap bmp = SkinHelper.decodePng(SkinHelper.userSkinFile(nick));
+            onUi(() -> { if (gen == mGen && mPreview != null) mPreview.setSkin(bmp); });
+        });
     }
 
     private void showRecommended() {
@@ -486,7 +542,8 @@ public class ParaguaSkinsFragment extends Fragment {
     }
 
     private void loadPreviewInto(ImageView img, String url) {
-        PojavApplication.sExecutorService.execute(() -> {
+        final int gen = mGen;
+        PojavApplication.sNetworkExecutor.execute(() -> {
             try {
                 File cache = new File(Tools.DIR_CACHE, "pg-prev-" + Integer.toHexString(url.hashCode()) + ".png");
                 if (!cache.isFile() || cache.length() < 64) {
@@ -494,7 +551,7 @@ public class ParaguaSkinsFragment extends Fragment {
                 }
                 Bitmap b = BitmapFactory.decodeFile(cache.getAbsolutePath());
                 Tools.runOnUiThread(() -> {
-                    if (img.isAttachedToWindow()) img.setImageBitmap(b);
+                    if (gen == mGen && img.isAttachedToWindow()) img.setImageBitmap(b);
                 });
             } catch (Exception ignored) {}
         });
@@ -504,13 +561,18 @@ public class ParaguaSkinsFragment extends Fragment {
         if (url == null || url.isEmpty()) return;
         Context ctx = getContext();
         if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String variant = mSlimVariant ? "slim" : "classic";
         Toast.makeText(ctx, "Aplicando " + name + "…", Toast.LENGTH_SHORT).show();
-        PojavApplication.sExecutorService.execute(() -> {
+        PojavApplication.sNetworkExecutor.execute(() -> {
             try {
-                SkinHelper.applyUrl(ctx.getApplicationContext(), url);
+                MinecraftAccount acc = SkinHelper.activeAccount(appCtx);
+                SkinHelper.applyUrl(appCtx, url, variant);
                 onUi(() -> {
                     refreshPreview();
-                    toast("Skin aplicada. Entrá de nuevo al mundo para verla.");
+                    toast(acc != null && acc.isPremium()
+                            ? "Skin subida a Mojang. Entrá de nuevo al mundo para verla."
+                            : "Skin aplicada. Entrá de nuevo al mundo para verla.");
                 });
             } catch (Exception e) {
                 onUi(() -> toast(e.getMessage()));

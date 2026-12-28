@@ -323,7 +323,7 @@ public final class Tools {
     public static void deleteSodiumMods() {
         File modsDir = new File(getGameDir(), "mods");
         File[] mods = modsDir.listFiles(file -> file.isFile() && file.getName().endsWith(".jar"));
-        if(mods == null) ;
+        if(mods == null) return;
         for(File file : mods) {
             String name = file.getName().toLowerCase();
             if(name.contains("sodium") ||
@@ -462,6 +462,7 @@ public final class Tools {
 
         // Pre-process specific files
         disableSplash(gamedir);
+        net.paraguacraft.mobile.SkinHelper.ensureForLaunch(activity, gamedir, versionId);
         net.paraguacraft.mobile.MobileCompat.sanitizeGameDir(gamedir);
         net.paraguacraft.mobile.BatterySaver.applyToGameDir(gamedir);
         net.paraguacraft.mobile.BatterySaver.watchThermal(activity);
@@ -501,6 +502,18 @@ public final class Tools {
         javaArgList.add("-Djava.library.path="+javaLibraryPath);
 
         javaArgList.addAll(Arrays.asList(getMinecraftJVMArgs(versionId, gamedir)));
+        if (minecraftAccount != null && minecraftAccount.isYggdrasil()) {
+            try {
+                File authlibJar = net.paraguacraft.mobile.YggdrasilAuth.ensureAuthlibInjectorJar();
+                javaArgList.add("-javaagent:" + authlibJar.getAbsolutePath() + "=" + minecraftAccount.yggdrasilServer);
+                javaArgList.add("-Dauthlibinjector.side=client");
+                if (minecraftAccount.yggdrasilPrefetched != null && !minecraftAccount.yggdrasilPrefetched.isEmpty()) {
+                    javaArgList.add("-Dauthlibinjector.yggdrasil.prefetched=" + minecraftAccount.yggdrasilPrefetched);
+                }
+            } catch (Exception e) {
+                Log.e("Tools", "Failed to prepare authlib-injector for Yggdrasil account", e);
+            }
+        }
         javaArgList.add("-cp"); javaArgList.add(launchClasspath);
 
         // Some modloaders (babric) don't fully respect java.libary.path and only use the native lib dir
@@ -718,8 +731,11 @@ public final class Tools {
             File caciocavavallo17Dir = new File(Tools.DIR_GAME_HOME, "caciocavallo17");
             File[] caciocavallo17Jars = caciocavavallo17Dir.listFiles((f, s) ->s.contains("cacio-tta"));
             if(caciocavallo17Jars == null || caciocavallo17Jars.length < 1) {
-            // We wanna avoid the launch being interrupted so we extract again if it isn't found
-                AsyncAssetManager.unpackComponents(activity);
+                try {
+                    AsyncAssetManager.unpackComponent(activity, "caciocavallo17", false);
+                } catch (IOException e) {
+                    throw new RuntimeException("Failed to extract caciocavallo17 assets!", e);
+                }
                 caciocavallo17Jars = caciocavavallo17Dir.listFiles((f, s) ->s.contains("cacio-tta"));
                 if(caciocavallo17Jars == null || caciocavallo17Jars.length < 1)
                     throw new RuntimeException("Failed to extract required assets!");
@@ -829,17 +845,24 @@ public final class Tools {
             versionName = versionInfo.inheritsFrom;
         }
 
-        String userType = "mojang";
-        try {
-            Date creationDate = DateUtils.getOriginalReleaseDate(versionInfo);
-            // Minecraft 22w43a which adds chat reporting (and signing) was released on
-            // 26th October 2022. So, if the date is not before that (meaning it is equal or higher)
-            // change the userType to MSA to fix the missing signature
-            if(creationDate != null && !DateUtils.dateBefore(creationDate, 2022, 9, 26)) {
-                userType = "msa";
+        String userType;
+        if (profile.isLocal()) {
+            userType = "legacy";
+        } else if (profile.isYggdrasil()) {
+            userType = "mojang";
+        } else {
+            userType = "mojang";
+            try {
+                Date creationDate = DateUtils.getOriginalReleaseDate(versionInfo);
+                // Minecraft 22w43a which adds chat reporting (and signing) was released on
+                // 26th October 2022. So, if the date is not before that (meaning it is equal or higher)
+                // change the userType to MSA to fix the missing signature
+                if(creationDate != null && !DateUtils.dateBefore(creationDate, 2022, 9, 26)) {
+                    userType = "msa";
+                }
+            }catch (ParseException e) {
+                Log.e("CheckForProfileKey", "Failed to determine profile creation date, using \"mojang\"", e);
             }
-        }catch (ParseException e) {
-            Log.e("CheckForProfileKey", "Failed to determine profile creation date, using \"mojang\"", e);
         }
 
 
@@ -848,7 +871,7 @@ public final class Tools {
         varArgMap.put("auth_access_token", profile.accessToken);
         varArgMap.put("auth_player_name", username);
         varArgMap.put("auth_uuid", profile.profileId.replace("-", ""));
-        varArgMap.put("auth_xuid", profile.xuid);
+        varArgMap.put("auth_xuid", (profile.isLocal() || profile.isYggdrasil() || profile.xuid == null) ? "" : profile.xuid);
         varArgMap.put("assets_root", Tools.ASSETS_PATH);
         varArgMap.put("assets_index_name", versionInfo.assets);
         varArgMap.put("game_assets", Tools.ASSETS_PATH);
@@ -859,12 +882,12 @@ public final class Tools {
         varArgMap.put("version_type", versionInfo.type);
 
         List<String> minecraftArgs = new ArrayList<>();
-        if (versionInfo.arguments != null) {
+        if (versionInfo.arguments != null && versionInfo.arguments.game != null) {
             // Support Minecraft 1.13+
             for (Object arg : versionInfo.arguments.game) {
                 if (arg instanceof String) {
                     minecraftArgs.add((String) arg);
-                } //TODO: implement else clause
+                }
             }
         }
 
@@ -872,7 +895,13 @@ public final class Tools {
                 fromStringArray(minecraftArgs.toArray(new String[0])):
                 versionInfo.minecraftArguments;
 
-        return JSONUtils.insertJSONValueList(splitAndFilterEmpty(mcArguments), varArgMap);
+        String[] resolved = JSONUtils.insertJSONValueList(splitAndFilterEmpty(mcArguments), varArgMap);
+        if (profile.isDemo()) {
+            String[] withDemo = Arrays.copyOf(resolved, resolved.length + 1);
+            withDemo[resolved.length] = "--demo";
+            return withDemo;
+        }
+        return resolved;
     }
 
     public static String fromStringArray(String[] strArr) {
@@ -929,10 +958,15 @@ public final class Tools {
         String lwjglxFile = lwjgl3Folder + "/lwjgl-lwjglx.jar";
 
         if (!new File(lwjglCore).exists() || !new File(lwjglMerged).exists() || !new File(lwjglxFile).exists()) {
-            try { // Delete the folder so on restart will re-extract them.
-                if (lwjgl3Folder.exists())
-                    org.apache.commons.io.FileUtils.deleteDirectory(lwjgl3Folder);
-            } catch (IOException ignored) {}
+            android.content.Context ctx = net.kdt.pojavlaunch.lifecycle.ContextExecutor.getApplication();
+            if (ctx != null) {
+                try {
+                    AsyncAssetManager.unpackLwjglNatives(ctx);
+                    AsyncAssetManager.unpackComponent(ctx, "lwjgl3/" + internalLwjglVersion, false);
+                } catch (IOException ignored) {}
+            }
+        }
+        if (!new File(lwjglCore).exists() || !new File(lwjglMerged).exists() || !new File(lwjglxFile).exists()) {
             throw new RuntimeException("LWJGL jars incomplete, restart the app to reextract them.");
         }
         launchClasspath.append(lwjglCore).append(":");
@@ -1236,26 +1270,28 @@ public final class Tools {
 
     public static String[] generateLibClasspath(JMinecraftVersionList.Version info) {
         List<String> libDir = new ArrayList<>();
+        iLwjglVersion = 0;
         for (DependentLibrary libItem: info.libraries) {
-            // Look for LWJGL version
+            // Look for LWJGL version (prefer highest version so LWJGL 3 / LWJGL3ify overrides LWJGL 2)
             int libItemVersionStringOffset = 0;
             if(libItem.name.startsWith("org.lwjgl.lwjgl:lwjgl:")) {
                 libItemVersionStringOffset = "org.lwjgl.lwjgl:lwjgl:".length();
             } else if (libItem.name.startsWith("org.lwjgl:lwjgl:")) {
                 libItemVersionStringOffset = "org.lwjgl:lwjgl:".length();
             }
-            // If we already have a valid LWJGL version, skip this block
-            if (libItemVersionStringOffset != 0 && (iLwjglVersion < 200 || iLwjglVersion > 999)) {
-                while (libItemVersionStringOffset < libItem.name.length()) {
-                    char c = libItem.name.charAt(libItemVersionStringOffset);
-                    if (c >= '0' && c <= '9') {
-                        iLwjglVersion = iLwjglVersion * 10 + (c - '0');
-                    } else if (c == '.') {
-                        // skip dots
-                    } else {
-                        break; // If the dots and numbers stop then its time to finish
-                    }
-                    libItemVersionStringOffset++;
+            if (libItemVersionStringOffset != 0) {
+                String verStr = libItem.name.substring(libItemVersionStringOffset);
+                String[] parts = verStr.split("[^0-9]+");
+                if (parts.length >= 2 && !parts[0].isEmpty() && !parts[1].isEmpty()) {
+                    try {
+                        int maj = Integer.parseInt(parts[0]);
+                        int min = Integer.parseInt(parts[1]);
+                        int pat = (parts.length >= 3 && !parts[2].isEmpty()) ? Integer.parseInt(parts[2]) : 0;
+                        int encoded = maj * 100 + Math.min(min, 9) * 10 + Math.min(pat, 9);
+                        if (encoded > iLwjglVersion) {
+                            iLwjglVersion = encoded;
+                        }
+                    } catch (NumberFormatException ignored) {}
                 }
             }
 
@@ -1273,7 +1309,6 @@ public final class Tools {
                 }} ));
             }
         }
-        // Scary message, but we aren't getting LWJGL 1.9.9 or 3.10.100 any time soon
         if (iLwjglVersion < 200 || iLwjglVersion > 999) throw new RuntimeException("Unable to determine LWJGL version, JSON may be corrupt.");
         sLwjglVersion = iLwjglVersion >= 341 ? "3.4.1" : "3.3.3";
         lwjglNativesDir = String.format("%s/lwjgl-%s-natives/%s", Tools.DIR_DATA, sLwjglVersion, archAsStringAndroid(getDeviceArchitecture()));
@@ -1334,8 +1369,11 @@ public final class Tools {
 
 
                 // Inheriting Minecraft 1.13+ with append custom args
-                if (inheritsVer.arguments != null && customVer.arguments != null) {
-                    List totalArgList = new ArrayList(Arrays.asList(inheritsVer.arguments.game));
+                if (inheritsVer.arguments != null && customVer.arguments != null
+                        && customVer.arguments.game != null) {
+                    List totalArgList = inheritsVer.arguments.game != null
+                            ? new ArrayList(Arrays.asList(inheritsVer.arguments.game))
+                            : new ArrayList();
 
                     int nskip = 0;
                     for (int i = 0; i < customVer.arguments.game.length; i++) {
@@ -1349,12 +1387,14 @@ public final class Tools {
                             String perCustomArgStr = (String) perCustomArg;
                             // Check if there is a duplicate argument on combine
                             if (perCustomArgStr.startsWith("--") && totalArgList.contains(perCustomArgStr)) {
-                                perCustomArg = customVer.arguments.game[i + 1];
-                                if (perCustomArg instanceof String) {
-                                    perCustomArgStr = (String) perCustomArg;
-                                    // If the next is argument value, skip it
-                                    if (!perCustomArgStr.startsWith("--")) {
-                                        nskip++;
+                                if (i + 1 < customVer.arguments.game.length) {
+                                    perCustomArg = customVer.arguments.game[i + 1];
+                                    if (perCustomArg instanceof String) {
+                                        perCustomArgStr = (String) perCustomArg;
+                                        // If the next is argument value, skip it
+                                        if (!perCustomArgStr.startsWith("--")) {
+                                            nskip++;
+                                        }
                                     }
                                 }
                             } else {
@@ -1415,8 +1455,27 @@ public final class Tools {
     public static void write(String path, String content) throws IOException {
         File file = new File(path);
         FileUtils.ensureParentDirectory(file);
-        try(FileOutputStream outStream = new FileOutputStream(file)) {
-            IOUtils.write(content, outStream);
+        File tmp = new File(file.getParentFile(), file.getName() + ".tmp." + Thread.currentThread().getId());
+        try (FileOutputStream outStream = new FileOutputStream(tmp)) {
+            IOUtils.write(content, outStream, StandardCharsets.UTF_8);
+            outStream.flush();
+        }
+        if (file.exists() && !file.delete()) {
+            // Fallback direct write if rename target cannot be unlinked
+            try (FileOutputStream outStream = new FileOutputStream(file)) {
+                IOUtils.write(content, outStream, StandardCharsets.UTF_8);
+                outStream.flush();
+            } finally {
+                tmp.delete();
+            }
+            return;
+        }
+        if (!tmp.renameTo(file)) {
+            try {
+                org.apache.commons.io.FileUtils.copyFile(tmp, file);
+            } finally {
+                tmp.delete();
+            }
         }
     }
 
@@ -1452,6 +1511,7 @@ public final class Tools {
 
 
     public static boolean compareSHA1(File f, String sourceSHA) {
+        if (f == null || !f.isFile()) return false;
         try {
             String sha1_dst;
             try (InputStream is = new FileInputStream(f)) {
@@ -1460,11 +1520,11 @@ public final class Tools {
             if(sourceSHA != null) {
                 return sha1_dst.equalsIgnoreCase(sourceSHA);
             } else{
-                return true; // fake match
+                return true;
             }
         }catch (IOException e) {
-            Log.i("SHA1","Fake-matching a hash due to a read error",e);
-            return true;
+            Log.w("SHA1", "Failed reading file for SHA1 comparison: " + f.getAbsolutePath(), e);
+            return false;
         }
     }
 
@@ -1688,9 +1748,42 @@ public final class Tools {
         return runtime;
     }
 
-    /** Triggers the share intent chooser, with the latestlog file attached to it */
+    /** Redacts OAuth, Xbox, Minecraft, and Yggdrasil session tokens from log output before sharing. */
+    public static String redactSensitiveLog(String text) {
+        if (text == null || text.isEmpty()) return text;
+        String out = text.replaceAll("(--accessToken\\s+)(\\S+)", "$1<REDACTED>");
+        out = out.replaceAll("(Bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1<REDACTED>");
+        out = out.replaceAll("(XBL3\\.0\\s+x=)[^\\s\"']+", "$1<REDACTED>");
+        out = out.replaceAll("(\"(?:access_token|refresh_token|accessToken|clientToken|password)\"\\s*:\\s*\")[^\"]*(\")", "$1<REDACTED>$2");
+        out = out.replaceAll("((?:access_token|refresh_token|accessToken)=)[^&\\s\"']+", "$1<REDACTED>");
+        return out;
+    }
+
+    /** Triggers the share intent chooser, with a token-redacted copy of latestlog.txt attached. */
     public static void shareLog(Context context){
-        openPath(context, new File(Tools.DIR_GAME_HOME, "latestlog.txt"), true);
+        File src = new File(Tools.DIR_GAME_HOME, "latestlog.txt");
+        if (!src.isFile()) {
+            Toast.makeText(context, "No se encontró latestlog.txt", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            long len = src.length();
+            int maxBytes = 2 * 1024 * 1024;
+            byte[] buf;
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(src, "r")) {
+                long start = Math.max(0L, len - maxBytes);
+                buf = new byte[(int) (len - start)];
+                raf.seek(start);
+                raf.readFully(buf);
+            }
+            String redacted = redactSensitiveLog(new String(buf, StandardCharsets.UTF_8));
+            File out = new File(Tools.DIR_CACHE, "latestlog-redacted.txt");
+            write(out.getAbsolutePath(), redacted);
+            openPath(context, out, true);
+        } catch (Throwable e) {
+            Log.w("Tools", "Failed to redact log before sharing", e);
+            openPath(context, src, true);
+        }
     }
 
     /**
@@ -1806,7 +1899,7 @@ public final class Tools {
         List<String> rendererNames = new ArrayList<>(defaultRendererNames.length);
         for(int i = 0; i < defaultRenderers.length; i++) {
             String rendererId = defaultRenderers[i];
-            if(rendererId.contains("vulkan") && !deviceHasVulkan) continue;
+            if((rendererId.contains("vulkan") || rendererId.contains("zink")) && !deviceHasVulkan) continue;
             if(rendererId.contains("vulkan_zink") && !deviceHasOSMesaZinkBinary) continue;
             if(rendererId.contains("ltw") && (!deviceHasOpenGLES3 || !appHasLtw)) continue;
             if(rendererId.contains("opengles2") && (!deviceHasOpenGLES3 || !appHasKw)) continue;

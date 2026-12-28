@@ -95,14 +95,17 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
     private final DoneListener mDoneListener = account -> {
         Toast.makeText(getContext(), R.string.main_login_done, Toast.LENGTH_SHORT).show();
 
-        // Check if the account being added is not one that is already existing
-        // Like login twice on the same mc account...
-        for(String mcAccountName : mAccountList){
-            if(mcAccountName.equals(account.username)) return;
-        }
-
+        // Always update the in-memory selected account so refreshed tokens/flags take effect.
         mSelectecAccount = account;
         invalidate();
+
+        for(int i = 0; i < mAccountList.size(); i++){
+            if(mAccountList.get(i).equals(account.username)) {
+                setSelection(i);
+                return;
+            }
+        }
+
         mAccountList.add(account.username);
         reloadAccounts(false, mAccountList.size() -1);
     };
@@ -126,15 +129,32 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
     /* Triggered when we need to do microsoft login */
     private final ExtraListener<Uri> mMicrosoftLoginListener = (key, value) -> {
+        ExtraCore.removeValue(ExtraConstants.MICROSOFT_LOGIN_TODO);
+        if (value == null) return false;
+        String code = value.getQueryParameter("code");
+        if (code == null || code.isEmpty()) {
+            Log.w("McAccountSpinner", "Microsoft login callback missing code parameter");
+            return false;
+        }
+        String clientId = value.getQueryParameter("pg_client_id");
         mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
-        new MicrosoftBackgroundLogin(false, value.getQueryParameter("code")).performLogin(
+        new MicrosoftBackgroundLogin(false, code, clientId).performLogin(
                 mProgressListener, mDoneListener, mErrorListener);
         return false;
     };
 
-    /* Triggered when we need to perform mojang login */
+    /* Triggered when we need to perform local / reloaded login */
     private final ExtraListener<String[]> mMojangLoginListener = (key, value) -> {
-        if(value[1].isEmpty()){ // Test mode
+        ExtraCore.removeValue(ExtraConstants.MOJANG_LOGIN_TODO);
+        if (value == null || value.length < 2) return false;
+        if ("__PG_RELOAD__".equals(value[1])) {
+            MinecraftAccount reloaded = MinecraftAccount.load(value[0]);
+            if (reloaded != null) {
+                mDoneListener.onLoginDone(reloaded);
+            }
+            return false;
+        }
+        if(value[1].isEmpty()){ // Offline local account
             MinecraftAccount account = new MinecraftAccount();
             account.username = value[0];
             account.profileId = net.paraguacraft.mobile.OfflineUuid.of(value[0]);
@@ -197,12 +217,27 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
     }
 
     private void removeAccount(int position) {
-        if(position == 0) return;
-        File accountFile = new File(Tools.DIR_ACCOUNT_NEW, mAccountList.get(position)+".json");
+        if(position <= 0 || position >= mAccountList.size()) return;
+        String removedName = mAccountList.get(position);
+        File accountFile = new File(Tools.DIR_ACCOUNT_NEW, removedName + ".json");
         if(accountFile.exists()) accountFile.delete();
+        File faceFile = MinecraftAccount.getSkinFaceFile(removedName);
+        if (faceFile.exists()) faceFile.delete();
         mAccountList.remove(position);
 
+        if (mAccountList.size() > 1) {
+            PojavProfile.setCurrentProfile(getContext(), mAccountList.get(1));
+        } else {
+            PojavProfile.setCurrentProfile(getContext(), null);
+        }
         reloadAccounts(false, 0);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        ExtraCore.removeExtraListenerFromValue(ExtraConstants.MOJANG_LOGIN_TODO, mMojangLoginListener);
+        ExtraCore.removeExtraListenerFromValue(ExtraConstants.MICROSOFT_LOGIN_TODO, mMicrosoftLoginListener);
+        super.onDetachedFromWindow();
     }
 
     @Keep
@@ -213,7 +248,7 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
     /** Allows checking whether we have an online account */
     public boolean isAccountOnline(){
-        return mSelectecAccount != null && !mSelectecAccount.accessToken.equals("0");
+        return mSelectecAccount != null && !mSelectecAccount.isLocal() && !mSelectecAccount.isDemo();
     }
 
     public MinecraftAccount getSelectedAccount(){
@@ -257,9 +292,12 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
             mAccountList.add(getContext().getString(R.string.main_add_account));
             File accountFolder = new File(Tools.DIR_ACCOUNT_NEW);
-            if(accountFolder.exists()){
-                for (String fileName : accountFolder.list()) {
-                    mAccountList.add(fileName.substring(0, fileName.length() - 5));
+            String[] listed = accountFolder.exists() ? accountFolder.list() : null;
+            if(listed != null){
+                for (String fileName : listed) {
+                    if (fileName != null && fileName.endsWith(".json") && fileName.length() > 5) {
+                        mAccountList.add(fileName.substring(0, fileName.length() - 5));
+                    }
                 }
             }
         }
@@ -289,11 +327,20 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
         mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
         if(minecraftAccount.isMicrosoft){
             if(System.currentTimeMillis() > minecraftAccount.expiresAt){
-                // Perform login only if needed
-                new MicrosoftBackgroundLogin(true, minecraftAccount.msaRefreshToken)
+                // Perform login only if needed, using the exact Azure client ID that created the refresh token
+                new MicrosoftBackgroundLogin(true, minecraftAccount.msaRefreshToken, minecraftAccount.msClientId)
                         .performLogin(mProgressListener, mDoneListener, mErrorListener);
             }
             return;
+        }
+        if (minecraftAccount.isYggdrasil() && System.currentTimeMillis() > minecraftAccount.expiresAt) {
+            net.kdt.pojavlaunch.PojavApplication.sNetworkExecutor.execute(() -> {
+                try {
+                    net.paraguacraft.mobile.YggdrasilAuth.refreshIfNeeded(minecraftAccount);
+                } catch (Exception e) {
+                    Log.w("McAccountSpinner", "Yggdrasil background refresh failed: " + e.getMessage());
+                }
+            });
         }
     }
 
@@ -334,7 +381,16 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
         mSelectecAccount = selectedAccount;
         if (mSelectecAccount != null) {
-            SkinHelper.activateAccount(getContext(), mSelectecAccount);
+            final Context appCtx = getContext().getApplicationContext();
+            final MinecraftAccount chosenAcc = mSelectecAccount;
+            net.kdt.pojavlaunch.PojavApplication.sExecutorService.execute(() -> {
+                SkinHelper.activateAccount(appCtx, chosenAcc);
+                Tools.runOnUiThread(() -> {
+                    if (mSelectecAccount == chosenAcc) {
+                        setImageFromSelectedAccount();
+                    }
+                });
+            });
         }
         setImageFromSelectedAccount();
         AccountAdapter adapter = getAdapter() instanceof AccountAdapter ? (AccountAdapter) getAdapter() : null;
@@ -426,8 +482,13 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
                 textview.setCompoundDrawables(ResourcesCompat.getDrawable(parent.getResources(), R.drawable.ic_add, null), null, null, null);
             } else {
                 String username = super.getItem(position);
-                Bitmap head = SkinHelper.headOrSteve(username);
-                textview.setCompoundDrawables(new BitmapDrawable(parent.getResources(), head), null, null, null);
+                Drawable accountHead = mImageCache.get(username);
+                if (accountHead == null) {
+                    Bitmap head = SkinHelper.headOrSteve(username);
+                    accountHead = new BitmapDrawable(parent.getResources(), head);
+                    mImageCache.put(username, accountHead);
+                }
+                textview.setCompoundDrawables(accountHead, null, null, null);
             }
             textview.postProcessDrawables();
             return convertView;
@@ -442,7 +503,6 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
                     .setMessage(R.string.warning_remove_account)
                     .setPositiveButton(android.R.string.cancel, null)
                     .setNeutralButton(R.string.global_delete, (dialog, which) -> {
-                        onDetachedFromWindow();
                         removeAccount(position);
                     })
                     .show();

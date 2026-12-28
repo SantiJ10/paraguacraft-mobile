@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
@@ -19,6 +20,7 @@ import androidx.fragment.app.Fragment;
 
 import net.kdt.pojavlaunch.R;
 import net.kdt.pojavlaunch.Tools;
+import net.kdt.pojavlaunch.authenticator.microsoft.MicrosoftBackgroundLogin;
 import net.kdt.pojavlaunch.extra.ExtraConstants;
 import net.kdt.pojavlaunch.extra.ExtraCore;
 
@@ -44,21 +46,38 @@ public class MicrosoftLoginFragment extends Fragment {
     private void setWebViewSettings() {
         WebSettings settings = mWebview.getSettings();
         settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
         mWebview.setWebViewClient(new WebViewTrackClient());
         mBlankClient = false;
     }
 
+    private void clearWebSession() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(null);
+            cm.flush();
+            WebStorage.getInstance().deleteAllData();
+            if (mWebview != null) {
+                mWebview.clearCache(true);
+                mWebview.clearFormData();
+                mWebview.clearHistory();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void startNewSession() {
         CookieManager.getInstance().removeAllCookies((b)->{
-            mWebview.clearHistory();
+            if (mWebview == null) return;
+            WebStorage.getInstance().deleteAllData();
             mWebview.clearCache(true);
             mWebview.clearFormData();
             mWebview.clearHistory();
             mWebview.loadUrl("https://login.live.com/oauth20_authorize.srf" +
-                    "?client_id=00000000402b5328" +
+                    "?client_id=" + MicrosoftBackgroundLogin.CLIENT_ID +
                     "&response_type=code" +
-                    "&scope=service%3A%3Auser.auth.xboxlive.com%3A%3AMBI_SSL" +
-                    "&redirect_url=https%3A%2F%2Flogin.live.com%2Foauth20_desktop.srf");
+                    "&scope=XboxLive.signin%20offline_access" +
+                    "&redirect_uri=https%3A%2F%2Flogin.live.com%2Foauth20_desktop.srf" +
+                    "&prompt=select_account");
         });
     }
 
@@ -93,19 +112,43 @@ public class MicrosoftLoginFragment extends Fragment {
         mWebview.saveState(outState);
     }
 
+    @Override
+    public void onDestroyView() {
+        clearWebSession();
+        if (mWebview != null) {
+            mWebview.destroy();
+            mWebview = null;
+        }
+        super.onDestroyView();
+    }
+
     /* Expose webview actions to others */
-    public boolean canGoBack(){ return mWebview.canGoBack();}
-    public void goBack(){ mWebview.goBack();}
+    public boolean canGoBack(){ return mWebview != null && mWebview.canGoBack();}
+    public void goBack(){ if (mWebview != null) mWebview.goBack();}
 
     /** Client to track when to sent the data to the launcher */
     class WebViewTrackClient extends WebViewClient {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            if(url.startsWith("ms-xal-00000000402b5328")) {
-                // Should be captured by the activity to kill the fragment and get
-                ExtraCore.setValue(ExtraConstants.MICROSOFT_LOGIN_TODO, Uri.parse(url));
-                Toast.makeText(view.getContext(), "Login started !", Toast.LENGTH_SHORT).show();
+            boolean isV2Redirect = url.startsWith(MicrosoftBackgroundLogin.DESKTOP_REDIRECT)
+                    && (url.contains("code=") || url.contains("error="));
+            boolean isLegacyRedirect = url.startsWith("ms-xal-00000000402b5328");
+            if (isV2Redirect || isLegacyRedirect) {
+                Uri parsed = Uri.parse(url);
+                clearWebSession();
+                String code = parsed.getQueryParameter("code");
+                if (code == null || code.isEmpty()) {
+                    Toast.makeText(view.getContext(), R.string.global_error, Toast.LENGTH_SHORT).show();
+                    Tools.backToMainMenu(requireActivity());
+                    return true;
+                }
+                Uri tagged = parsed.buildUpon()
+                        .appendQueryParameter("pg_client_id",
+                                isLegacyRedirect ? MicrosoftBackgroundLogin.LEGACY_CLIENT_ID : MicrosoftBackgroundLogin.CLIENT_ID)
+                        .build();
+                ExtraCore.setValue(ExtraConstants.MICROSOFT_LOGIN_TODO, tagged);
+                Toast.makeText(view.getContext(), "Iniciando sesión con Microsoft…", Toast.LENGTH_SHORT).show();
                 Tools.backToMainMenu(requireActivity());
 
                 return true;
@@ -113,6 +156,7 @@ public class MicrosoftLoginFragment extends Fragment {
 
             // Sometimes, the user just clicked cancel
             if(url.contains("res=cancel")){
+                clearWebSession();
                 requireActivity().onBackPressed();
                 return true;
             }

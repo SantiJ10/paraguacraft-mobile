@@ -52,6 +52,11 @@
             android:entries="@array/pg_battery_fps_names"
             android:entryValues="@array/pg_battery_fps_values"
             app2:useSimpleSummaryProvider="true" />
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="pg_offline_mode"
+            android:title="Forzar modo offline"
+            android:summary="Inicia el juego sin validar sesión ni descargar archivos de internet (útil sin Wi-Fi o con datos limitados)." />
         <Preference
             android:key="pgStorageCleaner"
             android:title="Liberar espacio"
